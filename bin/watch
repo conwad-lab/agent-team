@@ -39,7 +39,7 @@
 #   ready              story on main, no plan                 → Coordinator
 #   needs-split        plan says verdict: needs-split         → Coordinator
 #   planned            plan on main, no branch, no PR         → Coordinator (start the Builder)
-#   building           feat/NNN-* branch or draft PR          → Builder
+#   building           feat/NNN-* or feat/NNNx-* branch or draft PR          → Builder
 #   judging            ready PR, no verdict at its head       → Judge
 #   changes-requested  review file at the head says so        → Builder
 #   approved           review file says approve, PR open      → Judge (merge)
@@ -369,20 +369,20 @@ watch_repo() {
   printf '%s\n' "$tree" | grep -E '^\.team/plans/[0-9]{3}-[^/]*\.md$' > "$TMP/plans" || true
   # plus open story PRs whose story is not on the default branch
   while IFS= read -r story; do [ -n "$story" ] && b="$(basename "$story" .md)" && printf '%s\t%s\t%s\n' "${b%%-*}" "$b" "$story"; done < "$TMP/stories" > "$TMP/ids"
-  awk -F'\t' '$3 == "open" { if (match($2, /^[0-9][0-9][0-9]:/)) print substr($2, 1, 3); else if (match($7, /^feat\/[0-9][0-9][0-9]-/)) print substr($7, 6, 3) }' "$TMP/prs" | sort -u |
+  awk -F'\t' '$3 == "open" { if (match($2, /^[0-9][0-9][0-9]:/)) print substr($2, 1, 3); else if (match($7, /^feat\/[0-9][0-9][0-9][a-z]?-/)) print substr($7, 6, 3) }' "$TMP/prs" | sort -u |
     while IFS= read -r id; do cut -f1 "$TMP/ids" | grep -qxF "$id" || printf '%s\t%s\t\n' "$id" "$id (story not on main)"; done >> "$TMP/ids"
   local story base id pr state owner last link plan br
   while IFS=$'\t' read -r id base story; do
     [ -n "$id" ] || continue
     state=""; owner=""; last=""; link=""
-    # a story's PRs: title `NNN:` or head branch feat/NNN-*; the open one first, then a merged one, else the newest
-    awk -F'\t' -v id="$id" 'index($2, id ":") == 1 || index($7, "feat/" id "-") == 1' "$TMP/prs" > "$TMP/mine"
+    # a story's PRs: title `NNN:` or head branch feat/NNN-* or feat/NNNx-* (one letter); the open one first, then a merged one, else the newest
+    awk -F'\t' -v id="$id" 'index($2, id ":") == 1 || $7 ~ ("^feat/" id "[a-z]?-")' "$TMP/prs" > "$TMP/mine"
     pr="$(awk -F'\t' '$3 == "open"' "$TMP/mine" | head -1)"
     [ -n "$pr" ] || pr="$(awk -F'\t' '$5 != "-"' "$TMP/mine" | head -1)"
     [ -n "$pr" ] || pr="$(head -1 "$TMP/mine")"
     cut -f7 "$TMP/mine" | sort -u > "$TMP/mine-refs"
     # a branch counts only when no PR of this story came from it
-    br="$(grep -E "^feat/${id}-" "$TMP/feat" | cut -f1 | grep -vxF -f "$TMP/mine-refs" | grep -vxF -f "$TMP/inmain" | head -1 || true)"
+    br="$(grep -E "^feat/${id}[a-z]?-" "$TMP/feat" | cut -f1 | grep -vxF -f "$TMP/mine-refs" | grep -vxF -f "$TMP/inmain" | head -1 || true)"
     if [ -n "$pr" ]; then
       IFS=$'\t' read -r num title pstate draft merged upd ref sha url opened <<< "$pr"
       last="$upd"; link="[#$num]($url)"
@@ -450,7 +450,7 @@ estimate_rows() {
   local num title pstate draft merged upd ref sha url opened
   while IFS=$'\t' read -r id base story; do
     [ -n "$story" ] || continue
-    mpr="$(awk -F'\t' -v id="$id" '(index($2, id ":") == 1 || index($7, "feat/" id "-") == 1) && $5 != "-"' "$TMP/prs" | head -1)"
+    mpr="$(awk -F'\t' -v id="$id" '(index($2, id ":") == 1 || $7 ~ ("^feat/" id "[a-z]?-")) && $5 != "-"' "$TMP/prs" | head -1)"
     [ -n "$mpr" ] || continue
     plan="$(grep -E "^\.team/plans/${id}-" "$TMP/plans" | head -1)"
     [ -n "$plan" ] || continue

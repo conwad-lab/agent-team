@@ -40,7 +40,7 @@ row()  { grep -F "| $1 |" "$T/board.md"; }
 
 # ---- repo o/r: one story in every state, every stall kind
 put repos/o/r <<< '{"default_branch":"main"}'
-{ for s in 001-ready 002-planned 003-split 004-superseded _005-parked 006-building 007-draft 008-judging 009-approved 010-changes 011-escalated 012-done 013-done-old 015-stale 016-superseded-pr; do
+{ for s in 001-ready 002-planned 003-split 004-superseded _005-parked 006-building 007-draft 008-judging 009-approved 010-changes 011-escalated 012-done 013-done-old 015-stale 016-superseded-pr 020-letter; do
     echo ".team/backlog/$s.md"; done; printf '%s\n' .team/plans/002-planned.md .team/plans/003-split.md .team/plans/006-building.md .team/backlog/.gitkeep
 } | jq -R '{path: .}' | jq -s '{tree: .}' | put "repos/o/r/git/trees/main?recursive=1"
 put "repos/o/r/contents/.team/plans/003-split.md?ref=main" <<< "{\"content\":\"$(b64 $'---\nverdict: needs-split\n---\n')\"}"
@@ -67,9 +67,11 @@ pr() { # number title state draft merged_at updated_ago ref
   pr 20 "board: tidy"     open   false -           $((1*H))  board/2026-11-10-tidy
   printf '{"number":1,"title":"old","state":"closed","draft":false,"merged_at":null,"updated_at":"%s","head":{"ref":"x","sha":"s"},"html_url":"u"}]' "$(t $((20*D)))"
 } | put "repos/o/r/pulls?state=all&per_page=100"
-put "repos/o/r/branches?per_page=100" <<< '[{"name":"main","commit":{"sha":"m"}},{"name":"feat/006-building","commit":{"sha":"b6"}},{"name":"feat/008-judging","commit":{"sha":"sha8"}},{"name":"feat/099-fresh","commit":{"sha":"b99"}}]'
+put "repos/o/r/branches?per_page=100" <<< '[{"name":"main","commit":{"sha":"m"}},{"name":"feat/006-building","commit":{"sha":"b6"}},{"name":"feat/008-judging","commit":{"sha":"sha8"}},{"name":"feat/099-fresh","commit":{"sha":"b99"}},{"name":"feat/020a-thing","commit":{"sha":"b20"}}]'
 put "repos/o/r/compare/main...feat/006-building" <<< '{"ahead_by":3}'
 put "repos/o/r/compare/main...feat/099-fresh" <<< '{"ahead_by":1}'
+put "repos/o/r/compare/main...feat/020a-thing" <<< '{"ahead_by":2}'
+put repos/o/r/commits/b20 <<< "{\"commit\":{\"committer\":{\"date\":\"$(t $((2*D)))\"}}}"
 put repos/o/r/commits/b6  <<< "{\"commit\":{\"committer\":{\"date\":\"$(t $((2*D)))\"}}}"
 put repos/o/r/commits/b99 <<< "{\"commit\":{\"committer\":{\"date\":\"$(t $((2*H)))\"}}}"
 put "repos/o/r/contents/.team/reviews?ref=sha8" <<< '[{"name":"008-x.response.md"}]'
@@ -159,6 +161,8 @@ check "board: needs-split"       'row 003-split | grep -q "| needs-split | Coord
 check "board: superseded absent" '! row 004-superseded'
 check "board: superseded with a PR absent" '! row 016-superseded-pr'
 check "board: parked absent"     '! grep -q "005-parked" "$T/board.md"'
+check "branch letter (v0.8.26): feat/020a-thing is story 020's branch, building" 'row 020-letter | grep -q "| building | Builder | 2 d ago |"'
+check "branch letter: a branch with no PR and no commit for a day is branch-idle" 'has "branch-idle	feat/020a-thing"'
 check "board: branch → building, age" 'row 006-building | grep -q "| building | Builder | 2 d ago |"'
 check "board: draft → building"  'row 007-draft | grep -q "| building | Builder |"'
 check "board: judging"           'row 008-judging | grep -q "| judging | Judge |"'
