@@ -169,6 +169,24 @@ post() { # post REPO ISSUE BODY -> prints the new comment id
   ghx api "repos/$1/issues/$2/comments" -X POST -f body="$(redact "$3")" --jq .id
 }
 comments() { ghx api --paginate "repos/$1/issues/$2/comments?per_page=100" | jq -s 'add // []'; }
+# post_waiting REPO ISSUE ORDER_ID RUN_LABEL UNTIL_ISO: the issue's own note that every provider is out (bin/watch reads it
+# so the order is not called a dead poller); not repeated while the last trusted one already says the same time
+post_waiting() {
+  local w="codex-cli: waiting, all providers out until $5"
+  if comments "$1" "$2" | jq -e --arg w "$w" --arg trust "$TRUST_LC" '
+      ($trust | split(" ") | map(select(. != ""))) as $tr
+      | [.[] | select((.user.login | ascii_downcase) as $u | $tr | index($u) != null)
+               | select((.body // "" | split("\n")[0] | gsub("\r"; "")) | startswith("codex-cli: waiting, all providers out until "))]
+      | sort_by(.id) | last | ((.body // "") | split("\n")[0] | gsub("\r"; "")) == $w' >/dev/null 2>&1; then
+    log "all providers out until $5: $1#$2 already says so"
+  else
+    post "$1" "$2" "$w
+Order: $3 stays pending; the next tick after that time takes it. Nothing was bounced.
+Run: $4, order $3
+
+$SIGN" >/dev/null 2>&1 || log "could not post the waiting comment on $1#$2"
+  fi
+}
 has_label() { ghx api "repos/$1/issues/$2" | jq -e --arg l "$LABEL" '.state == "open" and ([.labels[].name] | index($l)) != null' >/dev/null; }
 
 RUNS_LOG="$WORK_DIR/runs.log"
@@ -260,9 +278,10 @@ fi
 
 # ---- every provider in the build list is cooling down: nothing to run an order with, so no order is claimed (a claim that
 # is withdrawn again every tick is noise). The `waiting` comment was posted by the run that met the last quota.
+ALL_OUT=0
 if [ -z "$(provider_pick "$BUILD_PROVIDERS")" ]; then
+  ALL_OUT=1
   log "all providers out ($BUILD_PROVIDERS) until $(provider_iso "$(provider_until "$BUILD_PROVIDERS")"): no order taken"
-  exit 0
 fi
 
 # ---- find one order. Orders count only from ALLOW; claims only from ALLOW or the token's own login (the poller)
@@ -295,6 +314,11 @@ while IFS=$'\t' read -r s_repo s_num; do
   # one run per repo: a repo another run holds is skipped, the next order in another repo is taken
   ! lock_held "$(repo_lock "$s_repo")" || continue
   o="$(comments "$s_repo" "$s_num" | order_of)"
+  if [ -n "$o" ] && [ "$ALL_OUT" = 1 ]; then
+    # nothing to run it with: the order still gets its waiting note, so the watch knows the poller is alive
+    [ "$DRY" = 1 ] || post_waiting "$s_repo" "$s_num" "$(printf '%s' "$o" | jq -r .id)" "idle-$(date -u +%Y%m%dT%H%M%SZ)" "$(provider_iso "$(provider_until "$BUILD_PROVIDERS")")"
+    continue
+  fi
   if [ -n "$o" ]; then
     if [ "$DRY" = 0 ]; then
       take_lock "$(repo_lock "$s_repo")" || continue
@@ -576,19 +600,7 @@ if [ -z "$PROVIDER" ]; then
   git -C "$CLONE" branch -D "cli/$RUN_ID" >/dev/null 2>&1 || true
   WT=""
   trap - ERR
-  if comments "$REPO" "$ISSUE" | jq -e --arg w "codex-cli: waiting, all providers out until $UNTIL_ISO" --arg trust "$TRUST_LC" '
-      ($trust | split(" ") | map(select(. != ""))) as $tr
-      | [.[] | select((.user.login | ascii_downcase) as $u | $tr | index($u) != null)
-               | select((.body // "" | split("\n")[0] | gsub("\r"; "") | startswith("codex-cli: waiting, all providers out until ")))]
-      | sort_by(.id) | last | ((.body // "") | split("\n")[0] | gsub("\r"; "")) == $w' >/dev/null 2>&1; then
-    log "all providers out until $UNTIL_ISO: the issue already says so"
-  else
-    post "$REPO" "$ISSUE" "codex-cli: waiting, all providers out until $UNTIL_ISO
-Order: $ORDER_ID stays pending; the next tick after that time takes it. Nothing was bounced.
-Run: $RUN_ID, order $ORDER_ID
-
-$SIGN" >/dev/null 2>&1 || log "could not post the waiting comment on $REPO#$ISSUE"
-  fi
+  post_waiting "$REPO" "$ISSUE" "$ORDER_ID" "$RUN_ID" "$UNTIL_ISO"
   printf '%s\t%s\t%s\twaiting: all providers out until %s\t-\t-\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "$UNTIL_ISO" >> "$RUNS_LOG"
   # if GitHub refuses the claim's deletion, the record says "waiting" so the next tick retries the deletion instead of
   # bouncing the order as an interrupted run

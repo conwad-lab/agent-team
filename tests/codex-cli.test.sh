@@ -660,6 +660,9 @@ check "all out: no worktree directory and no cli/* branch left behind" '[ -z "$(
 check "all out: nothing pushed, the order is still the newest order" '! remote_has feat/001-x && [ "$(rc=$(cat $T/rc); echo $rc)" = 0 ]'
 n_before="$(jq length $ST/comments_5.json)"; : > "$ST/calls"; tick
 check "all out: the next tick takes nothing and posts nothing" '[ "$(jq length $ST/comments_5.json)" = "$n_before" ] && ! grep -q "^POST" $ST/calls && grep -q "all providers out" $T/err'
+# an order that arrives (or lost its note) while everything is cooling gets its own waiting note without a claim or a run
+jq 'map(select(.body | startswith("codex-cli: waiting") | not))' "$ST/comments_5.json" > "$T/c.json" && mv "$T/c.json" "$ST/comments_5.json"; : > "$ST/calls"; tick
+check "all out: an order without a note gets one on an idle tick, no claim, no run" '[ "$(bodies | grep -c "^codex-cli: waiting, all providers out until")" = 1 ] && ! bodies | grep -q "^codex-cli: started" && ! bodies | grep -q "^codex-cli: bounced" && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ]'
 check "all out: a spent credit balance leaves the Claude API poller's own stamp" '[ -f $CWORK/.credits-out ]'
 # a provider back: the cooldowns end, the human clears the stamp, and a later tick takes the order
 rm -f "$T/work/.provider-out.claude" "$T/work/.provider-out.codex" "$CWORK/.credits-out"; echo ok > "$ST/cmode"; tick
