@@ -145,7 +145,8 @@ spend_admit() { # spend_admit ROLE BUDGET: prints the reservation's UTC date and
   d="$(_prov_today)"
   spent="$([ -f "$LEDGER" ] && awk -F'\t' -v d="$d" '$1==d {s+=$3} END {printf "%.4f", s+0}' "$LEDGER" || echo 0)"
   if ! awk -v s="$spent" -v c="$DAILY_CAP_USD" -v b="$budget" 'BEGIN {exit !(c - s >= b)}'; then _spend_release; return 1; fi
-  printf '%s\t%s\t%s\n' "$d" "$role" "$budget" >> "$LEDGER"
+  # a reservation that could not be written is no reservation: refuse, or runs would start outside the daily cap
+  if ! printf '%s\t%s\t%s\n' "$d" "$role" "$budget" >> "$LEDGER" 2>/dev/null; then _spend_release; return 1; fi
   _spend_release
   printf '%s' "$d"
 }

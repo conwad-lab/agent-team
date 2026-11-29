@@ -150,6 +150,12 @@ done
 check "lock: two takers of one stale lock, five rounds, never two admissions of 3 USD under a 3 USD cap" '[ "$good" = 1 ]'
 check "lock: a takeover mutex left by a dead process is cleared" 'rm -rf "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; mkdir "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; touch -t 200001010000 "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; rm -f "$LEDGER"; spend_admit build 1 >/dev/null'
 
+# a reservation that cannot be written is refused, and the lock is released
+rm -rf "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; rm -rf "$LEDGER"; mkdir "$LEDGER"
+spend_admit a 1 > "$T/s9" 2>/dev/null; echo $? > "$T/r9"
+check "admit: an unwritable ledger refuses admission, prints nothing, and frees the lock" '[ "$(cat "$T/r9")" = 1 ] && [ ! -s "$T/s9" ] && [ ! -d "$WORK_DIR/.spend.lock" ]'
+rmdir "$LEDGER"
+
 echo
 [ "$fail" = 0 ] && echo "all $n passed" || echo "FAILED"
 exit "$fail"
