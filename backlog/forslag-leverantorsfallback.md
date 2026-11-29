@@ -1,0 +1,8 @@
+# Förslag: resten av leverantörsserien (efter AC)
+
+Rader för **Förslag**, i den ordning de bör byggas. Ingen går till Kö utan Connys ja ([R1]). Alla bygger på `bin/provider-lib` från AC.
+
+- **AE — Domare och planerare byter leverantör.** `bin/claude-api-poll` använder samma lager: när Claude API-krediterna är slut (`.credits-out`) eller Max tar slut går Judge till nästa i `JUDGE_PROVIDERS` (Codex CLI som domare i en detached worktree, samma `CLOUD.md` § Judge). Familjeregeln: domare och attackerare är aldrig samma modellfamilj som byggaren på PR:en (byggarens `provider:`-rad läses ur utfallskommentaren); finns bara en familj kvar blir det `needs the human`, aldrig merge vid enighet ([T1], [J10]). Storlek M, human-merge (vaktväg).
+- **AF — Gemini som backend (bygga, döma, blind granskning).** `agy` som backend i lagret, och story G:s blinda granskning när Codex inte kan granska (markörkommentar, 15 min tak, kvot = misslyckad granskning). G:s Argon-grind gäller per backend: ett blint försök på tb-site #33/#34 först; ingen byggs före det. Operatör: logga in `agy` en gång. Ersätter story G (markeras `superseded-by: AF`).
+- **AG — Mistral som backend.** Samma mönster: ett CLI-försök först (vilket CLI och vilken modell undersöks i grinden: Mistral Vibe eller motsvarande med API-nyckel i Keychain), därefter en rad i `provider_known`, mönstertabellen och en run-funktion. Grind: ett byggförsök på en S-story med känt facit.
+- **AH — Synlighet.** `bin/watch` får en stall `provider-out` (vilken leverantör, till när) så koordinatorn läser en rad, och modellvakten (`bin/models`) listar vilka leverantörer som är igång. Liten, efter AC.
