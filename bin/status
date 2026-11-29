@@ -73,7 +73,7 @@ while IFS= read -r story; do
   title="$(first_line "$story" title)"
   plan="$(git ls-tree -r --name-only "$MAIN" -- .team/plans/ | grep "/${id}-" | head -1)"
   note="$(git ls-tree -r --name-only "$MAIN" -- .team/notes/ | grep "/${id}-" | head -1)"
-  branches="$(git branch -r --list "origin/feat/${id}-*" | sed 's|^ *origin/||')"
+  branches="$(git branch -r --list "origin/feat/${id}-*" "origin/feat/${id}[a-z]-*" | sed 's|^ *origin/||')"
   branch="$(printf '%s\n' "$branches" | head -1)"
   branch_count="$(printf '%s\n' "$branches" | grep -c . || true)"
   branch_note=""
@@ -85,8 +85,8 @@ while IFS= read -r story; do
   # before considering branches, then prefer OPEN, MERGED, CLOSED and newest.
   pr=""
   if [ "$have_gh" -eq 1 ]; then
-    pr="$(printf '%s\n' "$prs" | awk -F'\t' -v prefix="feat/${id}-" '
-      index($1, prefix) == 1 {
+    pr="$(printf '%s\n' "$prs" | awk -F'\t' -v re="^feat/${id}[a-z]?-" '
+      $1 ~ re {
         rank = $3 == "OPEN" ? 0 : ($3 == "MERGED" ? 1 : 2)
         if (!found || rank < best_rank || (rank == best_rank && $4 > best_time)) {
           found = 1; best_rank = rank; best_time = $4

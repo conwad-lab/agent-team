@@ -351,7 +351,7 @@ trap 'bounce "poller error (line $LINENO)"' ERR
 
 # ---- validate the order's names before git sees them
 [[ "$KIND" =~ ^(build|fix)$ ]] || bounce "order kind '$KIND'"
-[[ "$BRANCH" =~ ^feat/[0-9]{3}-[a-z0-9][a-z0-9-]*$ ]] || bounce "order has no valid 'Branch: feat/NNN-slug' line"
+[[ "$BRANCH" =~ ^feat/[0-9]{3}[a-z]?-[a-z0-9][a-z0-9-]*$ ]] || bounce "order has no valid 'Branch: feat/NNN[a-z]?-slug' line"
 if [ -n "$PLAN" ]; then
   { [[ "$PLAN" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$PLAN" != *..* ]]; } || bounce "order's Plan path is not a plain repo path"
 fi
