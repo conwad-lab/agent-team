@@ -178,7 +178,7 @@ chmod 600 "$CONF"
 say "✓ $CONF"
 say "✓ MODELS=\"$MODELS_LINE\" (en order utan Model-rad kör $ASTRA_ID)"
 
-PATH_FOR_JOB="$(for c in codex gh git jq node; do command -v "$c" >/dev/null && dirname "$(command -v "$c")"; done | awk '!s[$0]++' | paste -sd: -):/usr/bin:/bin:/usr/sbin:/sbin"
+PATH_FOR_JOB="$(for c in codex claude gh git jq node; do command -v "$c" >/dev/null && dirname "$(command -v "$c")"; done | awk '!s[$0]++' | paste -sd: -):/usr/bin:/bin:/usr/sbin:/sbin"
 MAX_NOW="$( (. "$CONF"; printf '%s' "$MAX_RUNS") )"
 say "✓ BUILD_PROVIDERS=\"$( (. "$CONF"; printf '%s' "$BUILD_PROVIDERS") )\" (byggordningen; claude hoppas över tills Claude API-nyckeln finns, bin/claude-api-install)"
 say "✓ MAX_RUNS=$MAX_NOW MIN_FREE_GB=$( (. "$CONF"; printf '%s' "$MIN_FREE_GB") ) (en körning per repo; en enda när disken har mindre ledigt)"
