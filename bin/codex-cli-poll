@@ -8,6 +8,8 @@
 # run `codex exec` on it in a fresh worktree (sandbox workspace-write, no GitHub token in its environment), check
 # the `Hinder:` line, Test before commit and the plan's Proof, guard the diff, push, open the draft PR (build) and
 # post one outcome comment: done, blocked or bounced. An order's `Model: <name>` line picks the model from MODELS.
+# When the run's provider reports its quota spent, the same claim goes on with the next provider in BUILD_PROVIDERS
+# (bin/provider-lib, team/CODEX-CLI.md § Providers); all out: the claim is withdrawn and one `waiting` comment posted.
 #
 #   bin/codex-cli-poll            one tick
 #   bin/codex-cli-poll --dry-run  say which order a tick would take; posts, runs and writes nothing
@@ -31,6 +33,8 @@ CONF="${CODEX_CLI_ENV:-$HOME/.config/agent-team/codex-cli.env}"
 
 ENABLED="${ENABLED:-0}"
 [ "$ENABLED" = 1 ] || exit 0
+# shellcheck disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/provider-lib"
 
 HOST="${HOST:?HOST missing in $CONF}"
 WORK_DIR="${WORK_DIR:?WORK_DIR missing in $CONF}"
@@ -39,6 +43,13 @@ ALLOW="${ALLOW:?ALLOW missing in $CONF}"
 HUMAN="${HUMAN:-Conny}"
 MODEL="${MODEL:-gpt-6-astra}"
 MODELS="${MODELS:-}"   # "name=id ..." an order's `Model: <name>` line may pick from; no line: MODEL
+BUILD_PROVIDERS="${BUILD_PROVIDERS:-codex}"   # build role, in order of preference: codex | claude (bin/provider-lib)
+PROVIDER_COOLDOWN_MIN="${PROVIDER_COOLDOWN_MIN:-60}"   # a provider that said quota is left alone this long, doubling to 360
+BUILD_BUDGET_USD="${BUILD_BUDGET_USD:-3}"   # --max-budget-usd of one Claude-backend build run
+CLAUDE_MODEL_astra="${CLAUDE_MODEL_astra:-claude-opus-5-5}"   # the Claude id an order's `Model: astra|sol` maps to
+CLAUDE_MODEL_sol="${CLAUDE_MODEL_sol:-claude-sonnet-5-5}"
+CLAUDE_API_ENV="${CLAUDE_API_ENV:-$HOME/.config/agent-team/claude-api.env}"   # the Claude backend's key item, ledger, cap, ACTIVE_UNTIL
+CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 MAX_RUNS="${MAX_RUNS:-2}"           # runs at once on this host, one per repo (CODEX-CLI.md § Rules, Run limits)
 MIN_FREE_GB="${MIN_FREE_GB:-10}"    # less than this free under WORK_DIR: one run at a time
 RUN_LIMIT_SEC="${RUN_LIMIT_SEC:-$(( ${RUN_LIMIT_MIN:-45} * 60 ))}"
@@ -55,6 +66,12 @@ SIGN="— Coder (Codex CLI, $HOST) on behalf of $HUMAN"
 case "$WORK_DIR" in
   "$HOME/WebProjects"|"$HOME/WebProjects/"*|*[Vv]ault*) echo "codex-cli-poll: WORK_DIR $WORK_DIR is not allowed (team/CODEX-CLI.md § Rules)" >&2; exit 2 ;;
 esac
+[[ "$PROVIDER_COOLDOWN_MIN" =~ ^[1-9][0-9]*$ ]] || { echo "codex-cli-poll: PROVIDER_COOLDOWN_MIN must be a whole number of 1 or more, not '$PROVIDER_COOLDOWN_MIN'" >&2; exit 2; }
+[[ "$BUILD_BUDGET_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "codex-cli-poll: BUILD_BUDGET_USD must be a number, not '$BUILD_BUDGET_USD'" >&2; exit 2; }
+for p in $BUILD_PROVIDERS; do
+  provider_known "$p" || { echo "codex-cli-poll: BUILD_PROVIDERS names '$p', which is not a known provider (codex, claude)" >&2; exit 2; }
+done
+[ -n "$(printf '%s' "$BUILD_PROVIDERS" | tr -d ' ')" ] || { echo "codex-cli-poll: BUILD_PROVIDERS is empty" >&2; exit 2; }
 mkdir -p "$WORK_DIR"
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
@@ -144,7 +161,8 @@ gitc() {
 }
 redact() { # redact TEXT: the token and anything shaped like a GitHub token never leave the host in a comment or PR
   local t="${1//"$TOKEN"/[redacted]}"
-  printf '%s' "$t" | sed -E 's/github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}/[redacted]/g'
+  [ -z "${CLAUDE_KEY:-}" ] || t="${t//"$CLAUDE_KEY"/[redacted]}"
+  printf '%s' "$t" | sed -E 's/github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|sk-ant-[A-Za-z0-9_-]{20,}/[redacted]/g'
 }
 post() { # post REPO ISSUE BODY -> prints the new comment id
   [ "$DRY" = 1 ] && { log "dry-run: would comment on $1#$2: $(printf '%s' "$3" | head -1)"; echo 0; return 0; }
@@ -231,6 +249,13 @@ $SIGN"
   done
 fi
 
+# ---- every provider in the build list is cooling down: nothing to run an order with, so no order is claimed (a claim that
+# is withdrawn again every tick is noise). The `waiting` comment was posted by the run that met the last quota.
+if [ -z "$(provider_pick "$BUILD_PROVIDERS")" ]; then
+  log "all providers out ($BUILD_PROVIDERS) until $(provider_iso "$(provider_until "$BUILD_PROVIDERS")"): no order taken"
+  exit 0
+fi
+
 # ---- find one order. Orders count only from ALLOW; claims only from ALLOW or the token's own login (the poller)
 ME="$(ghx api user --jq .login)" || { log "GitHub did not answer /user"; exit 1; }
 ALLOW_LC="$(printf '%s' "$ALLOW" | tr 'A-Z' 'a-z')"
@@ -282,6 +307,7 @@ RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 START=$(date +%s)
 OUTCOME=""; REASON=""; HINDER="—"; PR_URL=""; HEAD_SHA=""; TEST_RESULT="not run"; PROOF_RESULT="not run"; TAIL=""
 RUN_MODEL="$MODEL"
+PROVIDER=""; SWITCHED_FROM=""; CLAUDE_KEY=""
 WT=""; CLONE=""
 
 finish() { # post the outcome comment, log the run, clean up
@@ -298,6 +324,12 @@ Test before commit: $TEST_RESULT
 Proof: $PROOF_RESULT
 $HINDER
 Run: $RUN_ID, $mins min, $RUN_MODEL, order $ORDER_ID"
+  if [ -n "$PROVIDER" ]; then
+    body="$body
+provider: $PROVIDER"
+    [ -z "$SWITCHED_FROM" ] || body="$body
+switched from $SWITCHED_FROM: quota"
+  fi
   [ -n "$TAIL" ] && body="$body
 
 <details><summary>Last 30 lines</summary>
@@ -386,10 +418,12 @@ git -C "$CLONE" worktree add --quiet -b "cli/$RUN_ID" "$WT" "$BASE_REF" || bounc
 gitc -C "$WT" submodule update --init --quiet --depth 1 >/dev/null 2>&1 || true
 START_SHA="$(git -C "$WT" rev-parse HEAD)"
 
-# ---- run Codex: sandboxed to the worktree, no network, no token; time limit and stall watch
+# ---- run the build: the first provider in BUILD_PROVIDERS that is not cooling down (bin/provider-lib). Codex: sandboxed to
+# the worktree, no network, no token, a stall watch. Claude: headless on API credits, no GitHub token, a budget and the
+# shared daily cap. Both under the one time limit. A failed run whose output shows its quota spent cools that provider
+# down and the same claim goes on with the next; every guard below the loop runs once, on the provider that finished.
 mkdir -p "$WORK_DIR/logs"
-LAST="$WORK_DIR/logs/$RUN_ID.last.md"; OUT="$WORK_DIR/logs/$RUN_ID.out"; MARK="$WORK_DIR/wt/$RUN_ID.mark"
-: > "$MARK"
+LAST="$WORK_DIR/logs/$RUN_ID.last.md"; OUT="$WORK_DIR/logs/$RUN_ID.out"; CJ="$WORK_DIR/logs/$RUN_ID.claude.json"; MARK="$WORK_DIR/wt/$RUN_ID.mark"
 PROMPT="You are the Coder for this repository, started headless by the agent-team host poller (team/CODEX-CLI.md in the agent-team rulebook). Follow the work order below exactly; it comes from the story's plan.
 - Work only inside this directory. Do not commit, push or open a pull request: the poller does that when you finish.
 - Do not touch .github/, .claude/, .codex/ or .gitmodules unless the order's May touch lists them.
@@ -399,36 +433,156 @@ PROMPT="You are the Coder for this repository, started headless by the agent-tea
 --- WORK ORDER (GitHub $REPO#$ISSUE, comment $ORDER_ID) ---
 $ORDER_BODY
 --- END WORK ORDER ---"
-set -m   # own process group: the time limit and stall watch stop Codex and everything it started
-(
-  cd "$WT"
-  printf '%s\n' "$PROMPT" | exec env $NO_GH_TOKENS \
-    codex exec -m "$RUN_MODEL" -s workspace-write -o "$LAST" -
-) > "$OUT" 2>&1 &
-CPID=$!
-set +m
-last_size=-1; last_change=$(date +%s); KILLED=""
-while kill -0 "$CPID" 2>/dev/null; do
-  sleep "$POLL_SEC"
-  now=$(date +%s)
-  # only this run's session files (they name its worktree as cwd), so another run's output does not keep a stalled one
-  # alive; none names it (another file format): every newer session file, as before
-  size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec grep -lF -- "$WT" {} + 2>/dev/null || true; } \
-            | while IFS= read -r sf; do cat "$sf"; done | wc -c | tr -d ' ')"
-  if [ "$size" = 0 ]; then
-    size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
+CODEX_MODEL="$RUN_MODEL"
+
+without() { # without LIST NAME: LIST minus NAME
+  local x r=""
+  for x in $1; do [ "$x" = "$2" ] || r="$r${r:+ }$x"; done
+  printf '%s' "$r"
+}
+claude_ready() { # 0 when the Claude backend can build this order; sets CLAUDE_KEY, CLAUDE_RUN_MODEL, LEDGER, DAILY_CAP_USD, CLAUDE_WORK
+  local cfg k mk today re
+  [ -f "$CLAUDE_API_ENV" ] || { log "provider claude: no $CLAUDE_API_ENV (run bin/claude-api-install); skipped"; return 1; }
+  # the Claude backend's ledger, cap, ACTIVE_UNTIL and key item are the Claude API poller's own (read, never written)
+  # shellcheck disable=SC1090
+  cfg="$( . "$CLAUDE_API_ENV"; printf '%s\n%s\n%s\n%s\n' "${WORK_DIR:-}" "${DAILY_CAP_USD:-20}" "${ACTIVE_UNTIL:-}" "${KEY_ITEM:-agent-team-claude-api-key}" )" || return 1
+  { IFS= read -r CLAUDE_WORK; IFS= read -r DAILY_CAP_USD; IFS= read -r k; IFS= read -r KEY_ITEM_CLAUDE; } <<< "$cfg"
+  [ -n "$CLAUDE_WORK" ] || { log "provider claude: WORK_DIR missing in $CLAUDE_API_ENV; skipped"; return 1; }
+  [[ "$DAILY_CAP_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { log "provider claude: DAILY_CAP_USD in $CLAUDE_API_ENV is not a number; skipped"; return 1; }
+  today="$(date -u +%F)"
+  if [ -n "$k" ] && { [[ "$today" > "$k" ]] || [ "$today" = "$k" ]; }; then log "provider claude: past ACTIVE_UNTIL $k; skipped"; return 1; fi
+  if [ -f "$CLAUDE_WORK/.credits-out" ] && [ $(( $(date +%s) - $(mtime "$CLAUDE_WORK/.credits-out") )) -lt 21600 ]; then
+    log "provider claude: the API refused for credits ($CLAUDE_WORK/.credits-out); skipped"; return 1
   fi
-  if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
-  if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
-  elif [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
-  if [ -n "$KILLED" ]; then
-    kill -TERM -- "-$CPID" 2>/dev/null || true
-    sleep 2; kill -KILL -- "-$CPID" 2>/dev/null || true
-    break
+  mk="CLAUDE_MODEL_${MODEL_NAME:-astra}"
+  CLAUDE_RUN_MODEL="${!mk:-}"
+  re='^[][A-Za-z0-9._-]+$'   # a model id may carry a context suffix such as [1m]
+  [[ "$CLAUDE_RUN_MODEL" =~ $re ]] || { log "provider claude: no Claude model for order model '${MODEL_NAME:-astra}' (CLAUDE_MODEL_${MODEL_NAME:-astra}); skipped"; return 1; }
+  CLAUDE_KEY="$(security find-generic-password -s "$KEY_ITEM_CLAUDE" -w 2>/dev/null || true)"
+  [ -n "$CLAUDE_KEY" ] || { log "provider claude: no API key in Keychain item $KEY_ITEM_CLAUDE; skipped"; return 1; }
+  LEDGER="$CLAUDE_WORK/claude-spend.log"
+  return 0
+}
+start_run() { # start_run NAME: the provider in the background, in its own process group, the prompt on stdin
+  set -m
+  case "$1" in
+    codex)
+      (
+        cd "$WT"
+        printf '%s\n' "$PROMPT" | exec env $NO_GH_TOKENS \
+          codex exec -m "$RUN_MODEL" -s workspace-write -o "$LAST" -
+      ) > "$OUT" 2>&1 &
+      ;;
+    claude)
+      (
+        cd "$WT"
+        # the key goes into this subshell's environment only, never onto a command line
+        export ANTHROPIC_API_KEY="$CLAUDE_KEY" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1
+        printf '%s\n' "$PROMPT" | exec env $NO_GH_TOKENS \
+          "$CLAUDE_BIN" -p --model "$RUN_MODEL" --max-budget-usd "$BUILD_BUDGET_USD" --output-format json \
+          --permission-mode acceptEdits --allowedTools "Read" "Grep" "Glob" "Edit" "Write" "Bash"
+      ) > "$CJ" 2> "$OUT" &
+      ;;
+  esac
+  CPID=$!
+  set +m
+}
+
+LEFT="$BUILD_PROVIDERS"; KILLED=""; CRC=0; RESERVED=""
+while :; do
+  P="$(provider_pick "$LEFT")"
+  [ -n "$P" ] || break
+  RUN_MODEL="$CODEX_MODEL"; RESERVED=""
+  if [ "$P" = claude ]; then
+    # not available is not quota: left alone for the cooldown time, no hit recorded, never an error
+    if ! claude_ready; then provider_hold claude "$PROVIDER_COOLDOWN_MIN"; LEFT="$(without "$LEFT" claude)"; continue; fi
+    RUN_MODEL="$CLAUDE_RUN_MODEL"
+    if ! RESERVED="$(spend_admit build "$BUILD_BUDGET_USD")"; then
+      log "provider claude: the daily cap ${DAILY_CAP_USD} USD leaves no room for a $BUILD_BUDGET_USD USD run; skipped"
+      provider_hold claude "$PROVIDER_COOLDOWN_MIN"; LEFT="$(without "$LEFT" claude)"; continue
+    fi
   fi
+  rm -f "$LAST" "$CJ"; : > "$OUT"; : > "$MARK"
+  start_run "$P"
+  last_size=-1; last_change=$(date +%s); KILLED=""
+  while kill -0 "$CPID" 2>/dev/null; do
+    sleep "$POLL_SEC"
+    now=$(date +%s)
+    if [ "$P" = codex ]; then
+      # only this run's session files (they name its worktree as cwd), so another run's output does not keep a stalled one
+      # alive; none names it (another file format): every newer session file, as before
+      size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec grep -lF -- "$WT" {} + 2>/dev/null || true; } \
+                | while IFS= read -r sf; do cat "$sf"; done | wc -c | tr -d ' ')"
+      if [ "$size" = 0 ]; then
+        size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
+      fi
+      if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
+    fi
+    if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
+    elif [ "$P" = codex ] && [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
+    if [ -n "$KILLED" ]; then
+      kill -TERM -- "-$CPID" 2>/dev/null || true
+      sleep 2; kill -KILL -- "-$CPID" 2>/dev/null || true
+      break
+    fi
+  done
+  wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
+  if [ "$P" = claude ] && [ -z "$KILLED" ]; then
+    # claude -p answers in one JSON object: its last message is the Hinder line's home, its cost goes in the ledger
+    if [ -s "$CJ" ] && jq -e . "$CJ" >/dev/null 2>&1; then
+      jq -r '.result // empty' "$CJ" > "$LAST" 2>/dev/null || true
+      cat "$LAST" >> "$OUT" 2>/dev/null || true
+      [ "$(jq -r '.is_error // false' "$CJ")" != true ] || [ "$CRC" != 0 ] || CRC=1
+      usd="$(jq -r '.total_cost_usd // empty' "$CJ" 2>/dev/null || true)"
+      # a killed or crashed run with no cost report keeps its whole reservation
+      if [[ "$usd" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then spend_settle build "$BUILD_BUDGET_USD" "$usd" "$RESERVED"; fi
+    fi
+  fi
+  PROVIDER="$P"
+  [ -z "$KILLED" ] || { TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; bounce "$KILLED"; }
+  if [ "$CRC" != 0 ] && provider_quota "$P" "$OUT"; then
+    # quota is a fact about the provider, not about the order: cool it down, undo what it wrote, go on with the next
+    provider_cool "$P" "$OUT"
+    if [ "$P" = claude ] && grep -qiE 'credit balance is too low|billing|payment required' "$OUT" 2>/dev/null; then
+      { date -u +%FT%TZ; head -c 300 "$OUT"; } > "$CLAUDE_WORK/.credits-out" 2>/dev/null || true   # claude-api-poll's own stamp
+    fi
+    log "provider $P: quota, next"
+    printf '%s\t%s\t%s\tprovider %s: quota\t-\t-\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "$P" >> "$RUNS_LOG"
+    LEFT="$(without "$LEFT" "$P")"; SWITCHED_FROM="$P"; PROVIDER=""
+    git -C "$WT" reset --hard -q "$START_SHA" && git -C "$WT" clean -fdxq
+    continue
+  fi
+  break
 done
-wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
-[ -z "$KILLED" ] || { TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; bounce "$KILLED"; }
+
+if [ -z "$PROVIDER" ]; then
+  # every provider is out (cooling, skipped or just failed with quota): the order stays pending, nothing is bounced
+  UNTIL_E="$(provider_until "$BUILD_PROVIDERS")"
+  [[ "$UNTIL_E" =~ ^[0-9]+$ ]] || UNTIL_E=$(( $(date +%s) + PROVIDER_COOLDOWN_MIN * 60 ))
+  UNTIL_ISO="$(provider_iso "$UNTIL_E")"
+  rm -f "$WORK_DIR/wt/$RUN_ID.mark"
+  git -C "$CLONE" worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"
+  git -C "$CLONE" worktree prune 2>/dev/null || true
+  git -C "$CLONE" branch -D "cli/$RUN_ID" >/dev/null 2>&1 || true
+  WT=""
+  trap - ERR
+  if comments "$REPO" "$ISSUE" | jq -e --arg w "codex-cli: waiting, all providers out until $UNTIL_ISO" --arg trust "$TRUST_LC" '
+      ($trust | split(" ") | map(select(. != ""))) as $tr
+      | [.[] | select((.user.login | ascii_downcase) as $u | $tr | index($u) != null)
+               | select((.body // "" | split("\n")[0] | gsub("\r"; "") | startswith("codex-cli: waiting, all providers out until ")))]
+      | sort_by(.id) | last | ((.body // "") | split("\n")[0] | gsub("\r"; "")) == $w' >/dev/null 2>&1; then
+    log "all providers out until $UNTIL_ISO: the issue already says so"
+  else
+    post "$REPO" "$ISSUE" "codex-cli: waiting, all providers out until $UNTIL_ISO
+Order: $ORDER_ID stays pending; the next tick after that time takes it. Nothing was bounced.
+Run: $RUN_ID, order $ORDER_ID
+
+$SIGN" >/dev/null 2>&1 || log "could not post the waiting comment on $REPO#$ISSUE"
+  fi
+  printf '%s\t%s\t%s\twaiting: all providers out until %s\t-\t-\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "$UNTIL_ISO" >> "$RUNS_LOG"
+  withdraw "all providers out"
+fi
+# the provider that finished: the guards below see its output, as one run
 
 # ---- Hinder line: the last non-empty line of Codex's last message
 hl=""
@@ -545,7 +699,8 @@ PUSH_BASE="origin/$DEF"; [ "$REMOTE_HAS_BRANCH" = 1 ] && PUSH_BASE="origin/$BRAN
 DIFF="$WORK_DIR/wt/$RUN_ID.diff"
 # --text: binary files are scanned as bytes too, not shown as "Binary files differ"
 git -C "$WT" log -p --text --no-ext-diff --no-textconv "$PUSH_BASE..HEAD" > "$DIFF"
-if grep -aqF -f <(printf '%s\n' "$TOKEN") "$DIFF" || grep -aqE 'github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}' "$DIFF"; then
+if grep -aqF -f <(printf '%s\n' "$TOKEN") "$DIFF" || grep -aqE 'github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|sk-ant-[A-Za-z0-9_-]{20,}' "$DIFF" \
+   || { [ -n "$CLAUDE_KEY" ] && grep -aqF -f <(printf '%s\n' "$CLAUDE_KEY") "$DIFF"; }; then
   bounce "guard: the diff contains a GitHub token"
 fi
 ALLOWED=""

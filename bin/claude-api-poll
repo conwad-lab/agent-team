@@ -32,6 +32,8 @@ CONF="${CLAUDE_API_ENV:-$HOME/.config/agent-team/claude-api.env}"
 # shellcheck disable=SC1090
 . "$CONF"
 [ "${ENABLED:-0}" = 1 ] || exit 0
+# shellcheck disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/provider-lib"
 
 HOST="${HOST:?HOST missing in $CONF}"; WORK_DIR="${WORK_DIR:?WORK_DIR missing}"; REPOS="${REPOS:?REPOS missing}"
 ALLOW="${ALLOW:?ALLOW missing}"; HUMAN="${HUMAN:-Conny}"
@@ -109,8 +111,8 @@ run_claude() {
   local model="$1" budget="$2" dir="$3" prompt="$4" out="$5" pid t0 key
   key="$(security find-generic-password -s "$KEY_ITEM" -w 2>/dev/null || true)"
   [ -n "$key" ] || { log "no API key in Keychain item $KEY_ITEM"; return 3; }
-  ( cd "$dir" && exec env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
-      ANTHROPIC_API_KEY="$key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 \
+  ( cd "$dir" && export ANTHROPIC_API_KEY="$key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 \
+    && exec env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
       "$CLAUDE_BIN" -p "$prompt" --model "$model" --max-budget-usd "$budget" --output-format json \
       --permission-mode acceptEdits --allowedTools "Read" "Grep" "Glob" "Edit" "Write" "Bash" > "$out" 2> "$out.err" < /dev/null ) &
   pid=$!; t0=$(date +%s)
@@ -130,10 +132,12 @@ credits_gone() { # credits_gone OUTFILE: 0 (and stamp) when claude's output says
   fi
   return 1
 }
-ledger() { # ledger ROLE OUTFILE BUDGET: the reported cost, else (killed, crashed, no report) the whole run budget
+# The whole budget is reserved before a run (spend_admit, bin/provider-lib: atomic under a lock, so concurrent runs, the
+# Codex poller's Claude-backend builds and this poller never overshoot DAILY_CAP_USD); after it one correcting row
+# `actual - budget` goes on the reservation's own day. A run with no cost report (killed, crashed) keeps its whole reservation.
+ledger() { # ledger ROLE OUTFILE BUDGET DATE: settles the reservation; prints the cost booked
   local usd; usd="$(jq -r '.total_cost_usd // empty' "$2" 2>/dev/null || true)"
-  [[ "$usd" =~ ^[0-9]+(\.[0-9]+)?$ ]] || usd="$3"
-  printf '%s\t%s\t%s\n' "$(date -u +%F)" "$1" "$usd" >> "$LEDGER"
+  if [[ "$usd" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then spend_settle "$1" "$3" "$usd" "$4"; else usd="$3"; fi
   echo "$usd"
 }
 
@@ -330,8 +334,9 @@ $SIGN_J" >/dev/null; note "$run	$r#$n	judge	bounced: $1"; drop_wt "$r" "$wt"; }
     printf 'codex status for %s: %s\n' "${codex_sha:-?}" "$cstat" > "$ctx/codex-status.txt"
     # shellcheck disable=SC2059
     prompt="$(printf "$JUDGE_PROMPT" "$n" "$r" "$head" "$base" "$rundir" "$rundir" "$ctx")"
+    resv="$(spend_admit judge "$JUDGE_BUDGET_USD")" || { bounce "the daily cap ${DAILY_CAP_USD} USD leaves no room for a judge run now"; continue; }
     rc=0; run_claude "$JUDGE_MODEL" "$JUDGE_BUDGET_USD" "$wt" "$prompt" "$out" || rc=$?
-    usd="$(ledger judge "$out" "$JUDGE_BUDGET_USD")"
+    usd="$(ledger judge "$out" "$JUDGE_BUDGET_USD" "$resv")"
     if [ "$rc" != 0 ] && credits_gone "$out"; then bounce "the API credits are spent or billing was refused; the loop stops until topped up"; return 0; fi
     [ "$rc" = 0 ] || { bounce "claude exited $rc (spent $usd USD)"; continue; }
     [ -s "$rundir/review.md" ] && [ -s "$rundir/result.json" ] || { bounce "no review.md and result.json written (spent $usd USD)"; continue; }
@@ -402,8 +407,9 @@ plan_phase() {
     ( cd "$wt" && gitc submodule update --init --quiet 2>/dev/null ) || true
     startrev="$(git -C "$wt" rev-parse HEAD)"
     # shellcheck disable=SC2059
+    resv="$(spend_admit plan "$PLAN_BUDGET_USD")" || { note "$run	$r	plan	no room under the daily cap"; rm -f "$stamp"; drop_wt "$r" "$wt"; continue; }
     rc=0; run_claude "$PLAN_MODEL" "$PLAN_BUDGET_USD" "$wt" "$(printf "$PLAN_PROMPT" "$r" "$rundir")" "$out" || rc=$?
-    usd="$(ledger plan "$out" "$PLAN_BUDGET_USD")"
+    usd="$(ledger plan "$out" "$PLAN_BUDGET_USD" "$resv")"
     if [ "$rc" != 0 ] && credits_gone "$out"; then note "$run	$r	plan	credits gone"; drop_wt "$r" "$wt"; return 0; fi
     if [ "$rc" != 0 ] || [ ! -s "$rundir/result.json" ]; then note "$run	$r	plan	failed rc=$rc	$usd"; drop_wt "$r" "$wt"; continue; fi
     if [ "$(jq -r '.plan // false' "$rundir/result.json")" != true ]; then

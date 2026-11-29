@@ -111,6 +111,7 @@ case "$mode" in
   proof)    echo hi > hello.txt; mkdir -p tests; echo 'test -f hello.txt' > tests/hello.test.sh; printf 'Hinder: inga\n' > "$last" ;;
   planedit) echo hi > hello.txt; mkdir -p tests; echo 'test -f hello.txt' > tests/hello.test.sh
             printf '\n## Work order\nProof: tests/hello.test.sh — touch %s/PWNED3\n' "$ST" > .team/plans/001-x.md; printf 'Hinder: inga\n' > "$last" ;;
+  quota)    echo "You've hit your usage limit. Try again later." >&2; exit 1 ;;
   fixonly)  echo again >> hello.txt; printf -- '- M1: fixed\n\nHinder: inga\n' > "$last" ;;
 esac
 C
@@ -123,7 +124,7 @@ D
 cat > "$T/bin/security" <<'S'
 #!/usr/bin/env bash
 echo "security $*" >> "$ST/calls"
-case "$1" in find-generic-password) printf '%s\n' "$FAKE_TOKEN" ;; *) exit 0 ;; esac
+case "$1" in find-generic-password) case "$*" in *agent-team-claude-api-key*) printf '%s\n' "${FAKE_APIKEY:-sk-ant-FAKEKEY0123456789abcdefghij}" ;; *) printf '%s\n' "$FAKE_TOKEN" ;; esac ;; *) exit 0 ;; esac
 S
 chmod +x "$T/bin/"*
 
@@ -607,6 +608,75 @@ check "dry-run: skips the busy repo, names o/r2's order" 'grep -q "would take bu
 mkdir -p "$T/work/.lock.2"; echo "$live" > "$T/work/.lock.2/pid"; tick --dry-run
 check "dry-run: both slots held, no free slot" 'grep -q "no free slot (2 of 2 busy" $T/err && ! grep -q "would take" $T/err'
 kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+
+# ---- providers (team/CODEX-CLI.md § Providers, bin/provider-lib): quota moves the same claim to the next provider
+cat > "$T/bin/claude" <<'C'
+#!/usr/bin/env bash
+# fake claude -p: behaviour from $ST/cmode; records argv, env and the prompt
+set -u
+echo "$*" > "$ST/claude_args"
+env > "$ST/claude_env"
+cat > "$ST/claude_prompt"
+case "$(cat "$ST/cmode" 2>/dev/null || echo ok)" in
+  ok)    echo hi > hello.txt; jq -n --arg r $'- AC1: hello.txt written\n\nHinder: inga' '{result: $r, total_cost_usd: 0.5, is_error: false}' ;;
+  quota) jq -n '{result: "Credit balance is too low", total_cost_usd: 0, is_error: true}'; echo "Credit balance is too low" >&2; exit 1 ;;
+esac
+C
+chmod +x "$T/bin/claude"
+CAPI="$T/claude-api.env"; CWORK="$T/cwork"
+cat > "$CAPI" <<E
+WORK_DIR=$CWORK
+DAILY_CAP_USD=20
+E
+FAKE_APIKEY="sk-ant-FAKEKEY0123456789abcdefghij"; export FAKE_APIKEY
+cp "$CONF" "$T/conf.noprov"
+printf 'BUILD_PROVIDERS="codex claude"\nCLAUDE_API_ENV=%s\nPROVIDER_COOLDOWN_MIN=60\nBUILD_BUDGET_USD=3\n' "$CAPI" >> "$CONF"
+preset() { reset "$1"; rm -rf "$CWORK"; echo "${2:-ok}" > "$ST/cmode"; }
+
+# (a) codex says quota: the same claim goes on with claude; the outcome names both
+preset quota ok; tick
+check "switch: done, one claim, no bounce" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ "$(bodies | grep -c "^codex-cli: started")" = 1 ] && ! bodies | grep -q "^codex-cli: bounced"'
+check "switch: the outcome says provider: claude and switched from codex: quota" 'last_comment | grep -qx "provider: claude" && last_comment | grep -qx "switched from codex: quota"'
+check "switch: the branch holds claude's work, the PR is open" 'git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi && jq -e ".[0].draft == true" $ST/pulls.json >/dev/null'
+check "switch: claude got the astra model map, a budget and the order on stdin" 'grep -q -- "-p --model claude-opus-5-5 --max-budget-usd 3 --output-format json" $ST/claude_args && grep -q "^PR title: 001: say hello$" $ST/claude_prompt'
+check "switch: the key is in claude's environment only, never on a command line" 'grep -qx "ANTHROPIC_API_KEY=$FAKE_APIKEY" $ST/claude_env && ! grep -qF "$FAKE_APIKEY" $ST/claude_args && grep -qx "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1" $ST/claude_env'
+check "switch: no GitHub token in claude's environment" '! grep -Eq "^(GH_|GITHUB_)(ENTERPRISE_)?TOKEN=" $ST/claude_env && ! grep -v "^FAKE_TOKEN=" $ST/claude_env | grep -qF "$FAKE_TOKEN"'
+check "switch: codex is cooling, claude is cleared" '[ -f $T/work/.provider-out.codex ] && [ ! -f $T/work/.provider-out.claude ]'
+check "switch: the ledger holds the reservation corrected to the actual cost" '[ "$(awk -F"\t" "{s+=\$3} END {printf \"%.2f\", s}" $CWORK/claude-spend.log)" = 0.50 ]'
+check "switch: the key is in no comment, log or output" '! grep -rqF "$FAKE_APIKEY" $ST/comments_5.json $ST/pulls.json $T/work $T/out $T/err'
+check "switch: the worktree is gone and the quota switch is in runs.log" '[ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && grep -q "provider codex: quota" $T/work/runs.log'
+# the next order goes to claude without trying codex: it is cooling
+reset ok; echo ok > "$ST/cmode"; rm -f "$T/work/.provider-out.codex"; printf '%s\n' "$(( $(date +%s) + 600 ))" > /dev/null
+mkdir -p "$T/work"; printf '%s\n' "$(( $(date +%s) + 600 ))" > "$T/work/.provider-out.codex"
+tick
+check "cooling: codex is not called, claude builds" '[ ! -f $ST/codex_args ] && last_comment | grep -qx "provider: claude" && ! last_comment | grep -q "^switched from"'
+
+# (b) both providers say quota: the claim is withdrawn, one waiting comment, no bounce, nothing left behind
+preset quota quota; tick
+check "all out: no bounce, no claim left, no outcome" '! bodies | grep -q "^codex-cli: bounced" && ! bodies | grep -q "^codex-cli: started" && ! bodies | grep -q "^codex-cli: done"'
+check "all out: exactly one waiting comment with an end time" '[ "$(bodies | grep -c "^codex-cli: waiting, all providers out until 20[0-9-]*T[0-9:]*Z$")" = 1 ]'
+check "all out: no worktree directory and no cli/* branch left behind" '[ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && [ -z "$(git -C $T/work/repos/o_r branch --list "cli/*")" ]'
+check "all out: nothing pushed, the order is still the newest order" '! remote_has feat/001-x && [ "$(rc=$(cat $T/rc); echo $rc)" = 0 ]'
+n_before="$(jq length $ST/comments_5.json)"; : > "$ST/calls"; tick
+check "all out: the next tick takes nothing and posts nothing" '[ "$(jq length $ST/comments_5.json)" = "$n_before" ] && ! grep -q "^POST" $ST/calls && grep -q "all providers out" $T/err'
+check "all out: a spent credit balance leaves the Claude API poller's own stamp" '[ -f $CWORK/.credits-out ]'
+# a provider back: the cooldowns end, the human clears the stamp, and a later tick takes the order
+rm -f "$T/work/.provider-out.claude" "$T/work/.provider-out.codex" "$CWORK/.credits-out"; echo ok > "$ST/cmode"; tick
+check "all out: after the cooldown the order is taken" 'last_comment | head -1 | grep -qx "codex-cli: done"'
+
+# (c) a failure that is not quota never starts the next provider
+preset red ok; tick
+check "not quota: test red bounces as before, claude is not started, nothing cools" 'last_comment | grep -q "^Reason: test red" && [ ! -f $ST/claude_args ] && [ ! -f $T/work/.provider-out.codex ]'
+
+# (d) the Claude backend is not available (no key file): skipped, the list works as codex alone
+preset quota ok; mv "$CAPI" "$CAPI.off"; tick
+check "no claude-api.env: the claude backend is skipped and the order waits, not bounced" '! bodies | grep -q "^codex-cli: bounced" && bodies | grep -q "^codex-cli: waiting, all providers out until" && [ ! -f $ST/claude_args ]'
+mv "$CAPI.off" "$CAPI"
+
+# (e) an unknown provider name stops the poller before it touches anything
+sed -i.bak 's/^BUILD_PROVIDERS=.*/BUILD_PROVIDERS="codex foo"/' "$CONF"; reset ok; : > "$ST/calls"; tick
+check "unknown provider: exit 2 naming it, no call" '[ "$(cat $T/rc)" = 2 ] && grep -q "names .foo." $T/err && [ ! -s $ST/calls ]'
+cp "$T/conf.noprov" "$CONF"
 
 # the installer: one launchd job per slot, MAX_RUNS and MIN_FREE_GB with defaults in the config it writes
 check "installer: the example config has MAX_RUNS=2 and MIN_FREE_GB=10" 'grep -qx "MAX_RUNS=2" "$SKILL/assets/codex-cli/codex-cli.env.example" && grep -qx "MIN_FREE_GB=10" "$SKILL/assets/codex-cli/codex-cli.env.example"'

@@ -35,6 +35,7 @@ die() { printf 'Stopp: %s\n' "$*" >&2; exit 1; }
 ask() { local a; read -r -p "$1 [$2]: " a < /dev/tty || true; printf '%s' "${a:-$2}"; }
 model_id() { local kv; for kv in $2; do case "$kv" in "$1="*) printf '%s' "${kv#*=}"; return 0 ;; esac; done; return 1; }   # model_id NAME "name=id ..."
 model_ok() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
+cmodel_ok() { local re='^[][A-Za-z0-9._-]+$'; [[ "$1" =~ $re ]]; }   # a Claude id may end in a context suffix such as [1m]
 
 if [ "$MODE" = uninstall ]; then
   [ -f "$CONF" ] && ITEM="$(. "$CONF"; printf '%s' "${KEYCHAIN_ITEM:-$ITEM}")"
@@ -104,7 +105,19 @@ case "$WORK_DIR" in "$HOME/WebProjects"|"$HOME/WebProjects/"*|*[Vv]ault*) die "a
 REPOS="$(ask 'Repon' "$TEAM_REPOS")"
 # the two Codex models an order may name (`Model: astra|sol`); a re-run offers the config's own values
 OLD_MODELS=""; OLD_MODEL=""; OLD_MAX=""; OLD_FREE=""
+OLD_PROV=""; OLD_COOL=""; OLD_BUDGET=""; OLD_CM_ASTRA=""; OLD_CM_SOL=""
 if [ -f "$CONF" ]; then
+  # the provider keys (team/CODEX-CLI.md § Providers): a re-run keeps what the config has and adds the rest from the example
+  # shellcheck disable=SC1090
+  OLD_PROV="$( (. "$CONF"; printf '%s' "${BUILD_PROVIDERS:-}") 2>/dev/null || true)"
+  # shellcheck disable=SC1090
+  OLD_COOL="$( (. "$CONF"; printf '%s' "${PROVIDER_COOLDOWN_MIN:-}") 2>/dev/null || true)"
+  # shellcheck disable=SC1090
+  OLD_BUDGET="$( (. "$CONF"; printf '%s' "${BUILD_BUDGET_USD:-}") 2>/dev/null || true)"
+  # shellcheck disable=SC1090
+  OLD_CM_ASTRA="$( (. "$CONF"; printf '%s' "${CLAUDE_MODEL_astra:-}") 2>/dev/null || true)"
+  # shellcheck disable=SC1090
+  OLD_CM_SOL="$( (. "$CONF"; printf '%s' "${CLAUDE_MODEL_sol:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090
   OLD_MAX="$( (. "$CONF"; printf '%s' "${MAX_RUNS:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090
@@ -125,6 +138,12 @@ MODELS_LINE="astra=$ASTRA_ID sol=$SOL_ID"
 # run slots and the disk guard: a re-run keeps the config's values; the example's defaults (2 and 10) when absent or not whole numbers
 MAX_RUNS_V="$OLD_MAX"; [[ "$MAX_RUNS_V" =~ ^[1-9][0-9]?$ ]] || MAX_RUNS_V=""
 MIN_FREE_V="$OLD_FREE"; [[ "$MIN_FREE_V" =~ ^[0-9]+$ ]] || MIN_FREE_V=""
+# provider keys: an old value is kept when it is well formed (names from the known list, numbers, plain model ids)
+PROV_V="$OLD_PROV"; for p in $PROV_V; do case "$p" in codex|claude) ;; *) PROV_V="" ;; esac; done
+COOL_V="$OLD_COOL"; [[ "$COOL_V" =~ ^[1-9][0-9]*$ ]] || COOL_V=""
+BUDGET_V="$OLD_BUDGET"; [[ "$BUDGET_V" =~ ^[0-9]+(\.[0-9]+)?$ ]] || BUDGET_V=""
+CM_ASTRA_V="$OLD_CM_ASTRA"; cmodel_ok "$CM_ASTRA_V" || CM_ASTRA_V=""
+CM_SOL_V="$OLD_CM_SOL"; cmodel_ok "$CM_SOL_V" || CM_SOL_V=""
 
 # ---- token: typed into security's own prompt, then checked against GitHub
 say ""
@@ -151,6 +170,9 @@ sed -e "s#^HOST=.*#HOST=$(esc "$HOST")#" -e "s#^WORK_DIR=.*#WORK_DIR=\"$(esc "$W
     -e "s#^KEYCHAIN_ITEM=.*#KEYCHAIN_ITEM=$ITEM#" \
     -e "s#^MODEL=.*#MODEL=$ASTRA_ID#" -e "s#^MODELS=.*#MODELS=\"$MODELS_LINE\"#" \
     ${MAX_RUNS_V:+-e "s#^MAX_RUNS=.*#MAX_RUNS=$MAX_RUNS_V#"} ${MIN_FREE_V:+-e "s#^MIN_FREE_GB=.*#MIN_FREE_GB=$MIN_FREE_V#"} \
+    ${PROV_V:+-e "s#^BUILD_PROVIDERS=.*#BUILD_PROVIDERS=\"$PROV_V\"#"} ${COOL_V:+-e "s#^PROVIDER_COOLDOWN_MIN=.*#PROVIDER_COOLDOWN_MIN=$COOL_V#"} \
+    ${BUDGET_V:+-e "s#^BUILD_BUDGET_USD=.*#BUILD_BUDGET_USD=$BUDGET_V#"} ${CM_ASTRA_V:+-e "s#^CLAUDE_MODEL_astra=.*#CLAUDE_MODEL_astra=$CM_ASTRA_V#"} \
+    ${CM_SOL_V:+-e "s#^CLAUDE_MODEL_sol=.*#CLAUDE_MODEL_sol=$CM_SOL_V#"} \
     "$SRC/assets/codex-cli/codex-cli.env.example" > "$CONF"
 chmod 600 "$CONF"
 say "✓ $CONF"
@@ -158,6 +180,7 @@ say "✓ MODELS=\"$MODELS_LINE\" (en order utan Model-rad kör $ASTRA_ID)"
 
 PATH_FOR_JOB="$(for c in codex gh git jq node; do command -v "$c" >/dev/null && dirname "$(command -v "$c")"; done | awk '!s[$0]++' | paste -sd: -):/usr/bin:/bin:/usr/sbin:/sbin"
 MAX_NOW="$( (. "$CONF"; printf '%s' "$MAX_RUNS") )"
+say "✓ BUILD_PROVIDERS=\"$( (. "$CONF"; printf '%s' "$BUILD_PROVIDERS") )\" (byggordningen; claude hoppas över tills Claude API-nyckeln finns, bin/claude-api-install)"
 say "✓ MAX_RUNS=$MAX_NOW MIN_FREE_GB=$( (. "$CONF"; printf '%s' "$MIN_FREE_GB") ) (en körning per repo; en enda när disken har mindre ledigt)"
 # one launchd job per run slot: launchd never starts a job again while its last run is going, so a second job is what
 # lets a second order start. Jobs above MAX_RUNS from an earlier run of this line are stopped.
