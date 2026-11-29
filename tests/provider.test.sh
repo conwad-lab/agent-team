@@ -137,6 +137,19 @@ rm -f "$LEDGER"; mkdir -p "$WORK_DIR/.spend.lock"; touch -t 200001010000 "$WORK_
 check "lock: a stale lock is taken over" 'spend_admit build 1 >/dev/null'
 check "lock: and released" '[ ! -d "$WORK_DIR/.spend.lock" ]'
 
+# a stale lock taken over by two processes at once: the one that looked first cannot remove the fresh lock the other made
+rm -f "$LEDGER"; rmdir "$WORK_DIR/.spend.lock.takeover" 2>/dev/null
+for i in 1 2 3 4 5; do
+  rm -f "$LEDGER"; rm -rf "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; mkdir -p "$WORK_DIR/.spend.lock"; touch -t 200001010000 "$WORK_DIR/.spend.lock"
+  ( spend_admit a 3 > "$T/s1" 2>/dev/null; echo $? > "$T/r1" ) &
+  ( spend_admit b 3 > "$T/s2" 2>/dev/null; echo $? > "$T/r2" ) &
+  wait
+  good=0; [ "$(cat "$T/r1")" = 0 ] && good=$((good + 1)); [ "$(cat "$T/r2")" = 0 ] && good=$((good + 1))
+  [ "$good" = 1 ] || break
+done
+check "lock: two takers of one stale lock, five rounds, never two admissions of 3 USD under a 3 USD cap" '[ "$good" = 1 ]'
+check "lock: a takeover mutex left by a dead process is cleared" 'rm -rf "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; mkdir "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; touch -t 200001010000 "$WORK_DIR/.spend.lock" "$WORK_DIR/.spend.lock.takeover"; rm -f "$LEDGER"; spend_admit build 1 >/dev/null'
+
 echo
 [ "$fail" = 0 ] && echo "all $n passed" || echo "FAILED"
 exit "$fail"

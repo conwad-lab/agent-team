@@ -220,7 +220,16 @@ if [ "$DRY" = 0 ]; then
     cmine="$WORK_DIR/.recovering.$$.$cn"
     mv "$cf" "$cmine" 2>/dev/null || continue
     c_repo=""; c_issue=""; c_run=""; c_order=""
-    read -r c_repo c_issue c_run c_order < "$cmine" || true
+    c_state=""; c_claim=""
+    read -r c_repo c_issue c_run c_order c_state c_claim < "$cmine" || true
+    if [ "$c_state" = waiting ] && [[ "$c_claim" =~ ^[0-9]+$ ]] && [ -n "$c_repo" ] && [ -n "$c_issue" ]; then
+      # an all-providers-out run whose claim could not be deleted: not interrupted, still waiting. Delete the claim again
+      # (a claim already gone counts as deleted); on any other failure the record stays for the next tick.
+      derr="$(ghx api "repos/$c_repo/issues/comments/$c_claim" -X DELETE 2>&1 >/dev/null)" && derr=""
+      if [ -z "$derr" ] || printf '%s' "$derr" | grep -qiE '404|not found'; then rm -f "$cmine"; else mv "$cmine" "$cf" 2>/dev/null || rm -f "$cmine"; fi
+      [ -z "$xlock" ] || rm -rf "$xlock"
+      continue
+    fi
     if [ -n "$c_repo" ] && [ -n "$c_issue" ]; then
       c_body="codex-cli: bounced
 Reason: host slept or stopped (run ${c_run:-?} on $HOST never finished)
@@ -552,6 +561,7 @@ while :; do
     git -C "$WT" reset --hard -q "$START_SHA" && git -C "$WT" clean -fdxq
     continue
   fi
+  [ "$CRC" != 0 ] || provider_ok "$P"   # a finished run clears the provider's cooldown and its quota history
   break
 done
 
@@ -580,6 +590,9 @@ Run: $RUN_ID, order $ORDER_ID
 $SIGN" >/dev/null 2>&1 || log "could not post the waiting comment on $REPO#$ISSUE"
   fi
   printf '%s\t%s\t%s\twaiting: all providers out until %s\t-\t-\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "$UNTIL_ISO" >> "$RUNS_LOG"
+  # if GitHub refuses the claim's deletion, the record says "waiting" so the next tick retries the deletion instead of
+  # bouncing the order as an interrupted run
+  printf '%s %s %s %s waiting %s\n' "$REPO" "$ISSUE" "$RUN_ID" "$ORDER_ID" "$CLAIM_ID" > "$CURRENT"
   withdraw "all providers out"
 fi
 # the provider that finished: the guards below see its output, as one run

@@ -64,6 +64,7 @@ case "$method $url" in
     if [ -f "$ST/hook_lose_claim" ] && [[ "$first" == "codex-cli: started "* ]]; then rm -f "$ST/hook_lose_claim"; echo "HTTP 502" >&2; exit 1; fi
     echo "{\"id\":$id}" | out ;;
   "DELETE repos/o/"*"/issues/comments/"*)
+    if [ -f "$ST/hook_fail_delete" ]; then rm -f "$ST/hook_fail_delete"; echo "HTTP 502" >&2; exit 1; fi
     id="${url##*/}"
     for c in "$ST"/comments_*.json; do jq --argjson id "$id" 'map(select(.id != $id))' "$c" > "$c.n" && mv "$c.n" "$c"; done ;;
   "GET repos/o/"*"/issues/"*) cat "$ST/issue_$(num).json" | out ;;
@@ -672,6 +673,16 @@ check "not quota: test red bounces as before, claude is not started, nothing coo
 preset quota ok; mv "$CAPI" "$CAPI.off"; tick
 check "no claude-api.env: the claude backend is skipped and the order waits, not bounced" '! bodies | grep -q "^codex-cli: bounced" && bodies | grep -q "^codex-cli: waiting, all providers out until" && [ ! -f $ST/claude_args ]'
 mv "$CAPI.off" "$CAPI"
+
+# (f) GitHub refuses the claim's deletion once while all providers are out: the next tick deletes it, never bounces
+preset quota quota; touch "$ST/hook_fail_delete"; tick
+check "all out, delete refused: the claim is still there, the record says waiting" 'bodies | grep -q "^codex-cli: started" && grep -q " waiting [0-9]*$" $T/work/current.1'
+tick
+check "all out, delete refused: the next tick deletes the claim, no bounce, no second waiting" '! bodies | grep -q "^codex-cli: started" && ! bodies | grep -q "^codex-cli: bounced" && [ "$(bodies | grep -c "^codex-cli: waiting")" = 1 ] && [ ! -f $T/work/current.1 ]'
+
+# (g) a finished run clears the provider's quota history
+preset ok ok; mkdir -p "$T/work"; printf '2 %s\n' "$(date +%s)" > "$T/work/.provider-hist.codex"; tick
+check "success: the provider's quota history is cleared" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ ! -f $T/work/.provider-hist.codex ]'
 
 # (e) an unknown provider name stops the poller before it touches anything
 sed -i.bak 's/^BUILD_PROVIDERS=.*/BUILD_PROVIDERS="codex foo"/' "$CONF"; reset ok; : > "$ST/calls"; tick

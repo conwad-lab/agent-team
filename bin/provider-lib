@@ -112,15 +112,24 @@ provider_ok() { rm -f "$(provider_cool_file "$1")" "$(provider_hist_file "$1")";
 _spend_lock() { printf '%s/.spend.lock' "$(dirname "$LEDGER")"; }
 _spend_release() { rm -rf "$(_spend_lock)"; }
 _spend_acquire() { # a mkdir lock, a few seconds' wait, stale after 60 s (a holder that died)
-  local lock t0 age m
-  lock="$(_spend_lock)"; t0="$(_prov_now)"
+  local lock tk t0 age m
+  lock="$(_spend_lock)"; tk="$lock.takeover"; t0="$(_prov_now)"
   mkdir -p "$(dirname "$LEDGER")"
   until mkdir "$lock" 2>/dev/null; do
     m="$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || echo "$(_prov_now)")"
     age=$(( $(_prov_now) - m ))
     if [ "$age" -gt 60 ]; then
-      # one process moves the stale lock away (rename is atomic), then everyone tries mkdir again
-      if mv "$lock" "$lock.stale.$$" 2>/dev/null; then rm -rf "$lock.stale.$$"; fi
+      # a stale lock is replaced by one process at a time: the .takeover directory is the mutex, and staleness is looked at
+      # again while holding it, so a process that saw the old lock cannot remove the fresh one another process just made
+      if mkdir "$tk" 2>/dev/null; then
+        m="$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || echo "$(_prov_now)")"
+        if [ -d "$lock" ] && [ $(( $(_prov_now) - m )) -gt 60 ]; then rm -rf "$lock"; fi
+        rm -rf "$tk"
+      else
+        # a takeover mutex left by a process that died is cleared after a minute
+        m="$(stat -c %Y "$tk" 2>/dev/null || stat -f %m "$tk" 2>/dev/null || echo "$(_prov_now)")"
+        [ $(( $(_prov_now) - m )) -le 60 ] || rm -rf "$tk"
+      fi
       [ $(( $(_prov_now) - t0 )) -lt 10 ] || return 1
       continue
     fi
