@@ -173,9 +173,9 @@ comments() { ghx api --paginate "repos/$1/issues/$2/comments?per_page=100" | jq 
 # so the order is not called a dead poller); not repeated while the last trusted one already says the same time
 post_waiting() {
   local w="codex-cli: waiting, all providers out until $5"
-  if comments "$1" "$2" | jq -e --arg w "$w" --arg trust "$TRUST_LC" '
+  if comments "$1" "$2" | jq -e --arg w "$w" --argjson oid "$3" --arg trust "$TRUST_LC" '
       ($trust | split(" ") | map(select(. != ""))) as $tr
-      | [.[] | select((.user.login | ascii_downcase) as $u | $tr | index($u) != null)
+      | [.[] | select(.id > $oid) | select((.user.login | ascii_downcase) as $u | $tr | index($u) != null)
                | select((.body // "" | split("\n")[0] | gsub("\r"; "")) | startswith("codex-cli: waiting, all providers out until "))]
       | sort_by(.id) | last | ((.body // "") | split("\n")[0] | gsub("\r"; "")) == $w' >/dev/null 2>&1; then
     log "all providers out until $5: $1#$2 already says so"
@@ -244,7 +244,13 @@ if [ "$DRY" = 0 ]; then
       # an all-providers-out run whose claim could not be deleted: not interrupted, still waiting. Delete the claim again
       # (a claim already gone counts as deleted); on any other failure the record stays for the next tick.
       derr="$(ghx api "repos/$c_repo/issues/comments/$c_claim" -X DELETE 2>&1 >/dev/null)" && derr=""
-      if [ -z "$derr" ] || printf '%s' "$derr" | grep -qiE '404|not found'; then rm -f "$cmine"; else mv "$cmine" "$cf" 2>/dev/null || rm -f "$cmine"; fi
+      if [ -z "$derr" ] || printf '%s' "$derr" | grep -qiE '404|not found'; then rm -f "$cmine"
+      else
+        mv "$cmine" "$cf" 2>/dev/null || rm -f "$cmine"
+        # the record is this slot's only memory of the undeleted claim: a new run here would overwrite it, so the slot
+        # takes no order until the deletion goes through
+        if [ -z "$xlock" ] && [ -f "$cf" ]; then log "claim $c_claim on $c_repo#$c_issue is still not deleted: slot $SLOT waits"; exit 0; fi
+      fi
       [ -z "$xlock" ] || rm -rf "$xlock"
       continue
     fi

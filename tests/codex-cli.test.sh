@@ -683,6 +683,19 @@ check "all out, delete refused: the claim is still there, the record says waitin
 tick
 check "all out, delete refused: the next tick deletes the claim, no bounce, no second waiting" '! bodies | grep -q "^codex-cli: started" && ! bodies | grep -q "^codex-cli: bounced" && [ "$(bodies | grep -c "^codex-cli: waiting")" = 1 ] && [ ! -f $T/work/current.1 ]'
 
+# (f2) the deletion fails twice and a provider is back: the slot does not start another run over the record
+rm -f "$T/work/.provider-out."* "$T/work/.provider-hist."*; preset quota quota; touch "$ST/hook_fail_delete"; tick
+touch "$ST/hook_fail_delete"; echo ok > "$ST/mode"; echo ok > "$ST/cmode"; rm -f "$T/work/.provider-out."* "$T/work/.provider-hist."*; tick; cp "$T/err" "$T/err.f2"; cp "$T/out" "$T/out.f2"; cp "$ST/comments_5.json" "$T/c.f2"
+check "delete refused twice: the record survives and no new run starts in the slot" 'grep -q " waiting [0-9]*$" $T/work/current.1 && bodies | grep -q "^codex-cli: started" && ! bodies | grep -q "^codex-cli: done" && grep -q "still not deleted" $T/err'
+tick
+check "delete refused twice: the third tick deletes the claim, then the order runs" '[ ! -f $T/work/current.1 ] && last_comment | head -1 | grep -qx "codex-cli: done"'
+
+# (f3) a replaced order after a waiting note: the note no longer counts, a new one is posted
+rm -f "$T/work/.provider-out."* "$T/work/.provider-hist."*; preset quota quota; tick
+jq '. + [{id: 2000, user: {login: "conwad-lab"}, body: "codex-cli: build\nRepo: o/r\nBranch: feat/001-x\nPR title: 001: say hello"}]' "$ST/comments_5.json" > "$T/c.json" && mv "$T/c.json" "$ST/comments_5.json"
+n_w="$(bodies | grep -c "^codex-cli: waiting")"; : > "$ST/calls"; tick
+check "a replacement order gets its own waiting note even at the same end time" '[ "$(bodies | grep -c "^codex-cli: waiting")" = $((n_w + 1)) ]'
+
 # (g) a finished run clears the provider's quota history
 preset ok ok; mkdir -p "$T/work"; printf '2 %s\n' "$(date +%s)" > "$T/work/.provider-hist.codex"; tick
 check "success: the provider's quota history is cleared" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ ! -f $T/work/.provider-hist.codex ]'
