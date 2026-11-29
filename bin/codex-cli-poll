@@ -749,8 +749,10 @@ PR_URL="$(ghx api "repos/$REPO/pulls?head=$OWNER:$BRANCH&state=open" --jq '.[0].
 if [ -z "$PR_URL" ]; then
   if [ "$KIND" = fix ]; then bounce "pushed $HEAD_SHA, but no open PR from $BRANCH"; fi
   redact "$(cat "$LAST")" > "$LAST.redacted"
+  BUILT_BY="Codex CLI"; [ "${PROVIDER:-}" != claude ] || BUILT_BY="Claude (API)"
   jq -n --arg t "$PR_TITLE" --arg h "$BRANCH" --arg b "$DEF" --rawfile m "$LAST.redacted" \
-     --arg f "Built by Codex CLI ($RUN_MODEL) on $HOST from the work order $GIT_BASE/$REPO/issues/$ISSUE#issuecomment-$ORDER_ID. The Builder thread owns this PR (team/CODEX-CLI.md).
+     --arg f "Built by $BUILT_BY ($RUN_MODEL) on $HOST from the work order $GIT_BASE/$REPO/issues/$ISSUE#issuecomment-$ORDER_ID. The Builder thread owns this PR (team/CODEX-CLI.md).${PROVIDER:+
+provider: $PROVIDER}
 
 $SIGN" \
      '{title: $t, head: $h, base: $b, draft: true, body: ($m + "\n\n---\n" + $f)}' > "$WORK_DIR/wt/$RUN_ID.pr.json"
