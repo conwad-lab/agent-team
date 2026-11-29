@@ -51,7 +51,7 @@ case "$method $url" in
   "GET repos/o/r/pulls/1") cat "$ST/pr.json" | out ;;
   "POST repos/o/r/pulls/1/reviews") echo "$body" > "$ST/review_posted"; echo '{}' ;;
   "DELETE repos/o/r/issues/1/labels/"*) echo '{}' ;;
-  "GET repos/o/r/pulls/1/reviews"*) cat "$ST/pr_reviews.json" 2>/dev/null || echo '[]' ;;
+  "GET repos/o/r/pulls/1/reviews"*) [ ! -f "$ST/hook_fill" ] || printf '%s\tjudge\t99\n' "$(date -u +%F)" >> "$(cat "$ST/hook_fill")"; cat "$ST/pr_reviews.json" 2>/dev/null || echo '[]' ;;
   "GET repos/o/r/pulls/1/comments"*) [ ! -f "$ST/fail_inline" ] || { echo "HTTP 502" >&2; exit 1; }; cat "$ST/pr_inline.json" 2>/dev/null || echo '[]' ;;
   "GET repos/o/r2/pulls?"*) echo "HTTP 502" >&2; exit 1 ;;
   "GET repos/o/r/pulls?state=closed"*)
@@ -217,6 +217,12 @@ check "no run while stopped" '[ "$(jq length "$ST/comments.json")" = "$cnt" ]'
 reset; mkdir -p "$T/work"; printf '%s\tjudge\t99\n' "$(date -u +%F)" > "$T/work/claude-spend.log"
 out="$(tick)"
 check "cap reached: no claim posted" '! jq -e "any(.[]; .body | test(\"^claude-api: started\"))" "$ST/comments.json" >/dev/null'
+
+# 7a. another run takes the budget between the cap check and the admission: the claim is withdrawn, the order stays pending
+reset; mkdir -p "$T/work"; echo "$T/work/claude-spend.log" > "$ST/hook_fill"; out="$(tick)"
+check "admission lost: no bounce and no claim left behind" '! jq -e "any(.[]; .body | test(\"^judge-claude: bounced|^claude-api: started\"))" "$ST/comments.json" >/dev/null'
+rm -f "$ST/hook_fill" "$T/work/claude-spend.log"; out="$(tick)"
+check "admission lost: the next tick with room judges the order" 'jq -e "any(.[]; .body | test(\"^claude-api: started\"))" "$ST/comments.json" >/dev/null'
 
 # 7b. past ACTIVE_UNTIL nothing new starts
 reset; echo 'ACTIVE_UNTIL=2020-01-01' >> "$T/claude-api.env"; out="$(tick)"

@@ -334,7 +334,12 @@ $SIGN_J" >/dev/null; note "$run	$r#$n	judge	bounced: $1"; drop_wt "$r" "$wt"; }
     printf 'codex status for %s: %s\n' "${codex_sha:-?}" "$cstat" > "$ctx/codex-status.txt"
     # shellcheck disable=SC2059
     prompt="$(printf "$JUDGE_PROMPT" "$n" "$r" "$head" "$base" "$rundir" "$rundir" "$ctx")"
-    resv="$(spend_admit judge "$JUDGE_BUDGET_USD")" || { bounce "the daily cap ${DAILY_CAP_USD} USD leaves no room for a judge run now"; continue; }
+    resv="$(spend_admit judge "$JUDGE_BUDGET_USD")" || {
+      # a budget another run just took is a passing condition, not a verdict on this order: withdraw the claim (the order
+      # stays pending and is retried when there is room) instead of leaving a claim that makes every later tick skip it
+      ghx api "repos/$r/issues/comments/$mine" -X DELETE >/dev/null 2>&1 || true
+      note "$run	$r#$n	judge	withdrawn: the daily cap leaves no room"; drop_wt "$r" "$wt"
+      log "$r#$n: the daily cap ${DAILY_CAP_USD} USD leaves no room for a judge run now; claim withdrawn, order stays pending"; continue; }
     rc=0; run_claude "$JUDGE_MODEL" "$JUDGE_BUDGET_USD" "$wt" "$prompt" "$out" || rc=$?
     usd="$(ledger judge "$out" "$JUDGE_BUDGET_USD" "$resv")"
     if [ "$rc" != 0 ] && credits_gone "$out"; then bounce "the API credits are spent or billing was refused; the loop stops until topped up"; return 0; fi
