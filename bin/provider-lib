@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# provider-lib: the provider layer the host pollers share (team/CODEX-CLI.md § Providers). Sourced, never run.
+#
+# One place that knows which backends exist, what their "quota is spent" output looks like, how long a spent
+# provider is left alone, and how API spend is admitted against the daily cap. The pollers own nothing about quota.
+#   bin/codex-cli-poll   the build role: BUILD_PROVIDERS, in order, the first one not cooling down
+#   bin/claude-api-poll  the shared spend ledger (spend_admit / spend_settle) for judge and planner runs
+#
+# Needs from the caller: WORK_DIR (cooldown files); PROVIDER_COOLDOWN_MIN (default 60); for spend_*: LEDGER
+# (the ledger file) and DAILY_CAP_USD. Bash 3.2 compatible (macOS /bin/bash): no associative arrays, no mapfile, no
+# ${x,,}, no GNU-only flags. Only function definitions at the top level: sourcing changes no shell option and runs nothing.
+
+# ---- time helpers (GNU date first, then BSD date -j / -r)
+_prov_now() { date +%s; }
+_prov_today() { printf '%s' "${PROVIDER_DATE:-$(date -u +%F)}"; }   # PROVIDER_DATE: tests fake the UTC day
+provider_iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }   # epoch -> ISO UTC
+_prov_epoch() { # ISO UTC (2026-11-29T22:15:00Z, seconds and Z optional) -> epoch, non-zero when unreadable
+  local t="$1" e
+  t="${t%%.*}"; t="${t%Z}"
+  case "$t" in ????-??-??T??:??) t="$t:00" ;; esac
+  [[ "$t" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 1
+  e="$(date -u -d "${t}Z" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%S' "$t" +%s 2>/dev/null)" || return 1
+  [[ "$e" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$e"
+}
+
+# ---- the providers
+provider_known() { case "${1:-}" in codex|claude) return 0 ;; *) return 1 ;; esac; }
+provider_cool_file() { printf '%s/.provider-out.%s' "$WORK_DIR" "$1"; }
+provider_hist_file() { printf '%s/.provider-hist.%s' "$WORK_DIR" "$1"; }
+
+provider_cooling() { # provider_cooling NAME: 0 while its cooldown end is in the future; an expired file is deleted, the history is kept
+  local f e
+  f="$(provider_cool_file "$1")"
+  [ -f "$f" ] || return 1
+  e="$(head -1 "$f" 2>/dev/null || true)"
+  if [[ "$e" =~ ^[0-9]+$ ]] && [ "$e" -gt "$(_prov_now)" ]; then return 0; fi
+  rm -f "$f"
+  return 1
+}
+
+provider_pick() { # provider_pick LIST: the first name in the space-separated LIST that is not cooling down, else nothing
+  local p
+  for p in $1; do
+    provider_known "$p" || continue
+    provider_cooling "$p" || { printf '%s' "$p"; return 0; }
+  done
+  return 0
+}
+
+provider_until() { # provider_until LIST: the earliest cooldown end (epoch) among the names that are cooling, else nothing
+  local p e best=""
+  for p in $1; do
+    provider_cooling "$p" || continue
+    e="$(head -1 "$(provider_cool_file "$p")" 2>/dev/null || true)"
+    [[ "$e" =~ ^[0-9]+$ ]] || continue
+    if [ -z "$best" ] || [ "$e" -lt "$best" ]; then best="$e"; fi
+  done
+  printf '%s' "$best"
+}
+
+# one pattern table per backend; only a FAILED run's output is ever checked, so a normal answer that mentions a quota is safe.
+# (^|[^0-9])429([^0-9]|$) instead of \b429\b: BSD grep and GNU grep read word boundaries differently
+provider_quota() { # provider_quota NAME OUTFILE: 0 when OUTFILE shows the provider's quota is spent
+  local pat
+  case "$1" in
+    codex)  pat='usage limit|rate limit|too many requests|(^|[^0-9])429([^0-9]|$)|quota' ;;
+    claude) pat='credit balance is too low|insufficient (credit|funds)|billing|payment required|(^|[^0-9])402([^0-9]|$)|usage limit|rate limit|(^|[^0-9])429([^0-9]|$)|overloaded|quota' ;;
+    *) return 1 ;;
+  esac
+  [ -r "$2" ] && grep -qiE -- "$pat" "$2"
+}
+
+provider_hold() { # provider_hold NAME MINUTES: leave a provider alone for a fixed time (missing key, spent daily cap); no history
+  local m="${2:-60}"
+  mkdir -p "$WORK_DIR"
+  printf '%s\n' "$(( $(_prov_now) + m * 60 ))" > "$(provider_cool_file "$1")"
+}
+
+provider_cool() { # provider_cool NAME OUTFILE: it said quota. The end time is the one the output names, else
+  # PROVIDER_COOLDOWN_MIN doubled for each earlier hit when the last was under 6 hours ago, at most 360 minutes.
+  # The hit history is a separate file, so it survives the cooldown's expiry (quota, expiry, quota doubles).
+  local name="$1" out="$2" base="${PROVIDER_COOLDOWN_MIN:-60}" hf now n=0 last=0 mins end="" ts e
+  hf="$(provider_hist_file "$name")"; now="$(_prov_now)"
+  mkdir -p "$WORK_DIR"
+  if [ -f "$hf" ]; then read -r n last < "$hf" || true; fi
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  if [ "$n" -gt 0 ] && [ $(( now - last )) -lt 21600 ]; then n=$((n + 1)); else n=1; fi
+  # a reset time in the output wins (up to 8 days ahead; anything else is not believed)
+  if [ -r "$out" ]; then
+    ts="$(grep -ioE '(try again|resets?) at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\.[0-9]+)?Z?' "$out" 2>/dev/null \
+          | head -1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T.*$' || true)"
+    if [ -n "$ts" ] && e="$(_prov_epoch "$ts")" && [ "$e" -gt "$now" ] && [ "$e" -le $(( now + 8 * 86400 )) ]; then end="$e"; fi
+  fi
+  if [ -z "$end" ]; then
+    mins="$base"; e=1
+    while [ "$e" -lt "$n" ] && [ "$mins" -lt 360 ]; do mins=$((mins * 2)); e=$((e + 1)); done
+    [ "$mins" -le 360 ] || mins=360
+    end=$(( now + mins * 60 ))
+  fi
+  printf '%s\n' "$end" > "$(provider_cool_file "$name")"
+  printf '%s %s\n' "$n" "$now" > "$hf"
+}
+
+provider_ok() { rm -f "$(provider_cool_file "$1")" "$(provider_hist_file "$1")"; }   # a success clears the cooldown and the history
+
+# ---- API spend: one ledger, one daily cap, an atomic admission, shared by every poller that runs Claude on API credits.
+# Ledger rows are `UTC-date<TAB>role<TAB>usd` (bin/claude-api-poll's own format). A run's whole budget is reserved before
+# it starts; the correcting row after it carries the RESERVATION's date, so a run that crosses UTC midnight corrects
+# the day it was reserved on.
+_spend_lock() { printf '%s/.spend.lock' "$(dirname "$LEDGER")"; }
+_spend_release() { rm -rf "$(_spend_lock)"; }
+_spend_acquire() { # a mkdir lock, a few seconds' wait, stale after 60 s (a holder that died)
+  local lock tk t0 age m
+  lock="$(_spend_lock)"; tk="$lock.takeover"; t0="$(_prov_now)"
+  mkdir -p "$(dirname "$LEDGER")"
+  until mkdir "$lock" 2>/dev/null; do
+    m="$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || echo "$(_prov_now)")"
+    age=$(( $(_prov_now) - m ))
+    if [ "$age" -gt 60 ]; then
+      # a stale lock is replaced by one process at a time: the .takeover directory is the mutex, and staleness is looked at
+      # again while holding it, so a process that saw the old lock cannot remove the fresh one another process just made
+      if mkdir "$tk" 2>/dev/null; then
+        m="$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || echo "$(_prov_now)")"
+        if [ -d "$lock" ] && [ $(( $(_prov_now) - m )) -gt 60 ]; then rm -rf "$lock"; fi
+        rm -rf "$tk"
+      else
+        # a takeover mutex left by a process that died is cleared after a minute
+        m="$(stat -c %Y "$tk" 2>/dev/null || stat -f %m "$tk" 2>/dev/null || echo "$(_prov_now)")"
+        [ $(( $(_prov_now) - m )) -le 60 ] || rm -rf "$tk"
+      fi
+      [ $(( $(_prov_now) - t0 )) -lt 10 ] || return 1
+      continue
+    fi
+    [ $(( $(_prov_now) - t0 )) -lt 10 ] || return 1
+    sleep 1
+  done
+  return 0
+}
+
+spend_admit() { # spend_admit ROLE BUDGET: prints the reservation's UTC date and returns 0 when BUDGET fits under DAILY_CAP_USD today
+  local role="$1" budget="$2" d spent
+  _spend_acquire || return 1
+  d="$(_prov_today)"
+  spent="$([ -f "$LEDGER" ] && awk -F'\t' -v d="$d" '$1==d {s+=$3} END {printf "%.4f", s+0}' "$LEDGER" || echo 0)"
+  if ! awk -v s="$spent" -v c="$DAILY_CAP_USD" -v b="$budget" 'BEGIN {exit !(c - s >= b)}'; then _spend_release; return 1; fi
+  # a reservation that could not be written is no reservation: refuse, or runs would start outside the daily cap
+  if ! printf '%s\t%s\t%s\n' "$d" "$role" "$budget" >> "$LEDGER" 2>/dev/null; then _spend_release; return 1; fi
+  _spend_release
+  printf '%s' "$d"
+}
+
+spend_settle() { # spend_settle ROLE BUDGET ACTUAL DATE: one row `actual - budget` on the reservation's own date; the
+  # actual cost rides along as a fourth column (the sum reads the third only, so older readers are unaffected)
+  local delta
+  delta="$(awk -v a="$3" -v b="$2" 'BEGIN {printf "%.4f", a - b}')"
+  printf '%s\t%s\t%s\t%s\n' "$4" "$1" "$delta" "$(awk -v a="$3" 'BEGIN {printf "%.4f", a}')" >> "$LEDGER"
+}

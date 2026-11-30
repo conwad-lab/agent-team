@@ -20,4 +20,6 @@ What this does not protect against, said plainly: Claude runs `Test before commi
 2. Console → API keys: create a key. Have the Codex poller's GitHub token installed first (`CODEX-CLI.md` § Install).
 3. At the Mac, in Terminal: `bash <(curl -fsSL https://raw.githubusercontent.com/conwad-lab/agent-team/main/bin/claude-api-install)`. It asks for the host name, the work folder and the daily cap, takes the key through `security`'s hidden prompt, checks it against Anthropic, loads the launchd job `se.agent-team.claude-api` and runs one dry tick. Run it again to update. `--uninstall` removes the job, the key and the config.
 
+The Codex CLI poller's `claude` build backend books its runs in the same ledger and under the same daily cap, with the same atomic admission (`CODEX-CLI.md` § Providers).
+
 Logs: `~/Library/Logs/agent-team/claude-api.*.log`, one line per run in `WORK_DIR/runs.log`.
