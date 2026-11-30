@@ -65,7 +65,7 @@ provider_quota() { # provider_quota NAME OUTFILE: 0 when OUTFILE shows the provi
   local pat
   case "$1" in
     codex)  pat='usage limit|rate limit|too many requests|(^|[^0-9])429([^0-9]|$)|quota' ;;
-    claude) pat='credit balance is too low|usage limit|rate limit|(^|[^0-9])429([^0-9]|$)|overloaded|quota' ;;
+    claude) pat='credit balance is too low|insufficient (credit|funds)|billing|payment required|(^|[^0-9])402([^0-9]|$)|usage limit|rate limit|(^|[^0-9])429([^0-9]|$)|overloaded|quota' ;;
     *) return 1 ;;
   esac
   [ -r "$2" ] && grep -qiE -- "$pat" "$2"
