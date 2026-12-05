@@ -6,6 +6,8 @@ repo: conwad-lab/agent-team (main)
 
 Rulebook story.
 
+**Queue:** after AJ. No plan is written until AJ's build is merged, because both stories change `team/CLOUD.md`.
+
 Lives in `backlog/` of agent-team. Base main 6d095cb (v0.8.24). Takes the next free patch version when built. Asked for by Conny 2026-12-05 ("Priset blev inlåsningen i Projects och en regelbok som är sex gånger så lång. Detta behöver vi åtgärda"). The lock-in half is stories AJ and AK; this is the length half.
 
 ## Outcome
