@@ -463,6 +463,22 @@ prepo p9 "[$(iss 1 '' | sed 's/,$//')]"
 pc p9 1 <<< "[$(cm 11 conwad-lab 1800 "$ORDER")$(cm 12 conwad-lab 1800 'codex-cli: started r on mbp for 11' | sed 's/,$//')]"
 run o/p9
 check "poller-down: a claim in the same second counts, by comment id (r1 Codex P2)" '! has "poller-down"'
+# AC: a quota wait holds the order until its until-time, then the usual threshold counts from there
+aw() { # aw NAME UNTIL-SECONDS-AGO
+  prepo $1 "[$(iss 1 '' | sed 's/,$//')]"
+  pc $1 1 <<< "[$(cm 11 conwad-lab $((3*H)) "$ORDER")$(cm 12 conwad-lab $((2*H)) "codex-cli: waiting, all providers out until $(t $2)" | sed 's/,$//')]"
+  run o/$1
+}
+aw p10 -3600
+check "poller-down: a future waiting comment holds the order (AC)" '! has "poller-down"'
+aw p11 1800
+check "poller-down: 30 min after the until-time it is down again (AC)" 'has "^o/p11	poller-down	order #1: not claimed after 3 h"'
+aw p12 600
+check "poller-down: 10 min after the until-time is still within the wait (AC)" '! has "poller-down"'
+prepo p13 "[$(iss 1 '' | sed 's/,$//')]"
+pc p13 1 <<< "[$(cm 11 conwad-lab $((3*H)) "$ORDER")$(cm 12 mallory $((2*H)) "codex-cli: waiting, all providers out until $(t -3600)" | sed 's/,$//')]"
+run o/p13
+check "poller-down: a stranger's waiting comment holds nothing (AC)" 'has "^o/p13	poller-down"'
 check "v0.8.21: no blind"                                '! has "	blind	"'
 
 echo "1..$n"
