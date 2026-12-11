@@ -608,6 +608,19 @@ mkdir -p "$T/work/.lock.2"; echo "$live" > "$T/work/.lock.2/pid"; tick --dry-run
 check "dry-run: both slots held, no free slot" 'grep -q "no free slot (2 of 2 busy" $T/err && ! grep -q "would take" $T/err'
 kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 
+# ---- a letter after the story number (v0.8.26): feat/001a-x is built, two letters or two digits are bounced
+ORDER_SAVE="$ORDER"
+ORDER="${ORDER_SAVE//feat\/001-x/feat/001a-x}"
+reset ok; git --git-dir="$REMOTE/o/r.git" branch -D feat/001a-x >/dev/null 2>&1 || true; tick
+check "branch letter: feat/001a-x is built, branch pushed and PR head" 'last_comment | head -1 | grep -qx "codex-cli: done" && remote_has feat/001a-x && jq -e ".[0].head == \"feat/001a-x\"" $ST/pulls.json >/dev/null'
+for bad in feat/001ab-x feat/01a-x feat/001A-x; do
+  ORDER="${ORDER_SAVE//feat\/001-x/$bad}"
+  reset ok; tick
+  check "branch letter: $bad is bounced, nothing run" 'last_comment | grep -q "^Reason: order has no valid .Branch: feat/NNN\[a-z\]?-slug. line" && [ ! -f $ST/codex_args ]'
+done
+ORDER="$ORDER_SAVE"
+git --git-dir="$REMOTE/o/r.git" branch -D feat/001a-x >/dev/null 2>&1 || true
+
 # the installer: one launchd job per slot, MAX_RUNS and MIN_FREE_GB with defaults in the config it writes
 check "installer: the example config has MAX_RUNS=2 and MIN_FREE_GB=10" 'grep -qx "MAX_RUNS=2" "$SKILL/assets/codex-cli/codex-cli.env.example" && grep -qx "MIN_FREE_GB=10" "$SKILL/assets/codex-cli/codex-cli.env.example"'
 check "installer dry-run: says there is one job per slot and the second job's label" 'grep -q "se.agent-team.codex-cli.2" $T/inst && grep -qi "MAX_RUNS" $T/inst'
