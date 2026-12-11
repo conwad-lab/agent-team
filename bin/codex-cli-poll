@@ -450,9 +450,11 @@ if [ "$BLOCKED" = 1 ]; then
     item="$(printf '%s' "$item" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [ -n "$item" ] || continue
     items=$((items + 1))
-    printf '%s' "$item" | grep -qiE 'network|offline|internet|no net|registry|npm (ci|i|install)|pnpm|yarn|node_modules|nät|npm ci|(could not|cannot|can.t|unable to|did not|not) (run|execute).*(test|vitest|jest|build)' || netonly=0
+    # one item must name an offline limit outright and nothing that smells of an unsettled choice; else it blocks
+    if printf '%s' "$item" | grep -qiE 'plan|specif|decid|choice|unclear|ambig|outside|not say|missing|which (file|path|dir)'; then netonly=0
+    elif ! printf '%s' "$item" | grep -qiE '(no|without|needs?|requires?|lacks?) (the )?(network|internet)|network (access )?(is )?(off|unavailable|disabled|blocked)|offline|(npm|pnpm|yarn) (ci|i|install)|(could not|cannot|can.t|unable to|did not) (run|execute) .*(test|vitest|jest|build|npm)'; then netonly=0; fi
   done <<EOF_ITEMS
-$(printf '%s' "$hl" | sed -e 's/^[Hh]inder:[[:space:]]*//' | tr ';' '\n')
+$(printf '%s' "$hl" | sed -e 's/^[Hh]inder:[[:space:]]*//' | sed -e 's/ and /;/g' -e 's/ but /;/g' | tr ';' '\n')
 EOF_ITEMS
   if [ "$netonly" = 1 ] && [ "$items" -gt 0 ]; then
     HINDER="Hinder: inga (Codex listed only network or test-run limits, which Test before commit settles: $(printf '%s' "$hl" | sed -e 's/^[Hh]inder:[[:space:]]*//'))"
