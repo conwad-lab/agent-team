@@ -393,7 +393,8 @@ LAST="$WORK_DIR/logs/$RUN_ID.last.md"; OUT="$WORK_DIR/logs/$RUN_ID.out"; MARK="$
 PROMPT="You are the Coder for this repository, started headless by the agent-team host poller (team/CODEX-CLI.md in the agent-team rulebook). Follow the work order below exactly; it comes from the story's plan.
 - Work only inside this directory. Do not commit, push or open a pull request: the poller does that when you finish.
 - Do not touch .github/, .claude/, .codex/ or .gitmodules unless the order's May touch lists them.
-- A step that needs a design choice, a file outside May touch, network access or anything the order does not settle: stop and list it under Hinder.
+- A step that needs a design choice, a file outside May touch or anything the order does not settle: stop and list it under Hinder.
+- You run offline on purpose. Do not run npm ci, npm install or any command that needs the network, and do not run the repo's tests or its Test before commit: the poller runs them after you finish, outside this sandbox and with network. Not being able to run them is no Hinder item; write the code and list nothing for it.
 - End your final message with exactly one last line: 'Hinder: inga' or 'Hinder: <short list>'.
 
 --- WORK ORDER (GitHub $REPO#$ISSUE, comment $ORDER_ID) ---
@@ -441,6 +442,25 @@ if [ "$CRC" != 0 ]; then HINDER="$hl"; TAIL="$(tail -n 30 "$OUT" 2>/dev/null || 
 HINDER="$hl"
 BLOCKED=1
 case "$(printf '%s' "$hl" | tr 'A-Z' 'a-z')" in "hinder: inga"|"hinder: inga."|"hinder: none"|"hinder: none.") BLOCKED=0 ;; esac
+# Items that only say the sandbox has no network (npm ci, a test that cannot run offline) do not block: Test before
+# commit below runs outside the sandbox with network and decides. One real item among them still blocks. [K10]
+if [ "$BLOCKED" = 1 ]; then
+  netonly=1; items=0
+  while IFS= read -r item; do
+    item="$(printf '%s' "$item" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [ -n "$item" ] || continue
+    items=$((items + 1))
+    # one item must name an offline limit outright and nothing that smells of an unsettled choice; else it blocks
+    if printf '%s' "$item" | grep -qiE 'plan|specif|decid|choice|unclear|ambig|outside|not say|missing|which (file|path|dir)'; then netonly=0
+    elif ! printf '%s' "$item" | grep -qiE '(no|without|needs?|requires?|lacks?) (the )?(network|internet)|network (access )?(is )?(off|unavailable|disabled|blocked)|offline|(npm|pnpm|yarn) (ci|i|install)|(could not|cannot|can.t|unable to|did not) (run|execute) .*(test|vitest|jest|build|npm)'; then netonly=0; fi
+  done <<EOF_ITEMS
+$(printf '%s' "$hl" | sed -e 's/^[Hh]inder:[[:space:]]*//' | sed -e 's/ and /;/g' -e 's/ but /;/g' | tr ';' '\n')
+EOF_ITEMS
+  if [ "$netonly" = 1 ] && [ "$items" -gt 0 ]; then
+    HINDER="Hinder: inga (Codex listed only network or test-run limits, which Test before commit settles: $(printf '%s' "$hl" | sed -e 's/^[Hh]inder:[[:space:]]*//'))"
+    BLOCKED=0
+  fi
+fi
 
 # ---- commit what Codex wrote (Codex cannot: the worktree's git dir is outside its sandbox)
 git -C "$WT" add -A

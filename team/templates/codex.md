@@ -53,7 +53,7 @@ Steps:
 Proof: <test file> — <command>
 Must not: commit or push; touch any file not under May touch; add dependencies; change tests to make them pass; <story-specific>
 
-Test before commit: <the command from AGENTS.md>; it and the Proof command must be green
+Test before commit: <the command from AGENTS.md>; it and the Proof command must be green. The poller runs both after you finish, with network; you run offline, so do not run them or npm ci yourself, and do not list that under Hinder.
 Answer with: one line per acceptance criterion (`- [x] <criterion>: <how shown>`), then as the very last line `Hinder: inga` or `Hinder: <short list>`.
 ```
 

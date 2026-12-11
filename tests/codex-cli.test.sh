@@ -94,6 +94,10 @@ case "$mode" in
   ok)       echo hi > hello.txt; printf -- '- AC1: hello.txt written\n\nHinder: inga\n' > "$last" ;;
   nohinder) echo hi > hello.txt; printf 'done, all good\n' > "$last" ;;
   hinder)   echo hi > hello.txt; printf 'partial\nHinder: the plan does not say which file holds the config\n' > "$last" ;;
+  netonly)  echo hi > hello.txt; printf 'Hinder: npm ci needs network, which the sandbox does not have; could not run the tests offline\n' > "$last" ;;
+  netnosemi) echo hi > hello.txt; printf 'Hinder: npm ci needs network, and the plan does not say which file holds the config\n' > "$last" ;;
+  netregistry) echo hi > hello.txt; printf 'Hinder: the plan does not specify which registry to publish to\n' > "$last" ;;
+  netmixed) echo hi > hello.txt; printf 'Hinder: npm ci needs network; the plan does not say which file holds the config\n' > "$last" ;;
   token)    echo "t=$FAKE_TOKEN" > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
   github)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/x.yml; printf 'Hinder: inga\n' > "$last" ;;
   listed)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/ci.yml; printf 'Hinder: inga\n' > "$last" ;;
@@ -219,6 +223,19 @@ check "no Hinder: nothing pushed" '! remote_has feat/001-x'
 reset hinder; tick
 check "Hinder items: blocked, Hinder copied" 'last_comment | head -1 | grep -qx "codex-cli: blocked" && last_comment | grep -qx "Hinder: the plan does not say which file holds the config"'
 check "Hinder items: branch pushed, no PR" 'remote_has feat/001-x && [ ! -f $ST/pulls.json ]'
+
+# 6b Hinder of only network/test-run items → not blocked; Test before commit runs and decides
+reset netonly; tick
+check "network-only Hinder: done, PR opened" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ -f $ST/pulls.json ]'
+check "network-only Hinder: Test before commit ran" 'last_comment | grep -q "^Test before commit: green"'
+check "network-only Hinder: the note keeps Codex's words" 'last_comment | grep -q "^Hinder: inga (Codex listed only network"'
+reset netmixed; tick
+check "network item plus a real item: still blocked" 'last_comment | head -1 | grep -qx "codex-cli: blocked" && [ ! -f $ST/pulls.json ]'
+reset netnosemi; tick
+check "network + real item without a semicolon: still blocked" 'last_comment | head -1 | grep -qx "codex-cli: blocked"'
+reset netregistry; tick
+check "a real blocker that only mentions registry: still blocked" 'last_comment | head -1 | grep -qx "codex-cli: blocked"'
+check "prompt tells Codex not to run npm ci or the tests" 'grep -q "Do not run npm ci" $ST/prompt && grep -q "Test before commit" $ST/prompt'
 
 # 7 the token in the diff → guard, no push
 reset token; tick
