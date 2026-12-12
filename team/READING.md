@@ -1,5 +1,7 @@
 # Reading lists
 
+Paths in the items are relative to the agent-team root, `.claude/skills/agent-team/` in a product repo.
+
 For a `Rulebook story.`, [C1] requires `team/CLOUD.md` to be no longer than main unless the human's ORDER row lifts the cap. Measure both versions with the same `wc -w` on the same machine.
 
 ## cloud coordinator
@@ -74,6 +76,7 @@ start:
 
 on demand:
 - team/TEAM.md § Rules — when you write a commit, a PR body, a review or a comment, and before you push
+- team/TEAM.md § The rulebook — when the diff touches AGENTS.md, .team/team.md, REVIEW.md or .team/roles/*
 - team/CLOUD.md § Data changes — when the PR holds a data change
 - team/templates/review.md — when writing the review file
 - team/CLOUD.md § What reaches the human — when passing a message to the human through the Coordinator
@@ -99,6 +102,7 @@ start:
 
 on demand:
 - team/TEAM.md § Rules — when you write a commit, a PR body, a review or a comment, and before you push
+- team/TEAM.md § The rulebook — when the diff touches AGENTS.md, .team/team.md, REVIEW.md or .team/roles/*
 - team/CLOUD.md § Data changes — when the PR holds a data change
 - team/templates/review.md — when writing the review file
 - team/CLOUD.md § What reaches the human — when passing a message to the human through the Coordinator

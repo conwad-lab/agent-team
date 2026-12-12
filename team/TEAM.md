@@ -1,6 +1,6 @@
 # How this team works
 
-Cloud mode (`.team/team.md` says `mode: cloud`): stop reading here and read your list in `$TEAM/READING.md`.
+Cloud mode (`.team/team.md` says `mode: cloud`): stop reading here and read your list in `.claude/skills/agent-team/team/READING.md`.
 
 This repository is worked on by a small team of AI agents plus one human (named in `.team/team.md`).
 Everyone reads the project's `AGENTS.md` first, then this file.
