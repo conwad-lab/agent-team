@@ -191,7 +191,7 @@ check "done: PR link, Hinder and signature" 'last_comment | grep -q "pull/77 (dr
 check "done: Test before commit green, comment stripped, no token variables" 'last_comment | grep -qF "Test before commit: green (\`test -f hello.txt && test -z" && ! last_comment | grep -q "the gate"'
 check "done: branch pushed with hello.txt" 'git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi'
 check "done: draft PR with title, head, base and Codex's answer" 'jq -e ".[0] | .draft == true and .title == \"001: say hello\" and .head == \"feat/001-x\" and .base == \"main\" and (.body | contains(\"AC1: hello.txt written\"))" $ST/pulls.json >/dev/null'
-check "done: codex got model, sandbox and the order on stdin" 'grep -q -- "exec -m gpt-6-astra -s workspace-write -o .* -$" $ST/codex_args && grep -q "^PR title: 001: say hello$" $ST/prompt'
+check "done: codex got model, sandbox and the order on stdin" 'grep -q -- "exec -m gpt-6.3-astra -s workspace-write -o .* -$" $ST/codex_args && grep -q "^PR title: 001: say hello$" $ST/prompt'
 check "done: no GitHub token in codex env" '! grep -v "^FAKE_TOKEN=" $ST/codex_env | grep -qF "$FAKE_TOKEN" && ! grep -Eq "^(GH_|GITHUB_)(ENTERPRISE_)?TOKEN=" $ST/codex_env'
 check "done: every gh call carried the token" '! grep -q NO-TOKEN $ST/calls'
 check "done: worktree removed, run logged, no current file" '[ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && grep -q "done" $T/work/runs.log && [ ! -f $T/work/current.1 ] && [ ! -d $T/work/.lock.1 ] && [ ! -d $T/work/.repo-o-r ]'
@@ -378,7 +378,7 @@ check "blank Model line: bounced, the default model is not run" 'last_comment | 
 with_order ok "$(printf '%s\n' "$MORDER" | sed 's/^Model: sol$/Model: broken/')"; tick
 check "a MODELS id that is not a plain id: bounced, codex not run" 'last_comment | grep -q "^Reason: order names model .broken., not in this host.s MODELS" && [ ! -f $ST/codex_args ]'
 reset ok; tick
-check "no Model line runs MODEL, also with MODELS set" 'grep -q -- "exec -m gpt-6-astra -s workspace-write" $ST/codex_args && last_comment | grep -q "^Run: .* min, gpt-6-astra, order 1001$"'
+check "no Model line runs MODEL, also with MODELS set" 'grep -q -- "exec -m gpt-6.3-astra -s workspace-write" $ST/codex_args && last_comment | grep -q "^Run: .* min, gpt-6.3-astra, order 1001$"'
 check "no Proof line in the plan: Proof not set, done as before" 'last_comment | grep -qx "Proof: not set" && last_comment | head -1 | grep -qx "codex-cli: done"'
 
 # ---- v0.8.14: the plan's Proof ([K7])

@@ -37,7 +37,7 @@ WORK_DIR="${WORK_DIR:?WORK_DIR missing in $CONF}"
 REPOS="${REPOS:?REPOS missing in $CONF}"
 ALLOW="${ALLOW:?ALLOW missing in $CONF}"
 HUMAN="${HUMAN:-Conny}"
-MODEL="${MODEL:-gpt-6-astra}"
+MODEL="${MODEL:-gpt-6.3-astra}"
 MODELS="${MODELS:-}"   # "name=id ..." an order's `Model: <name>` line may pick from; no line: MODEL
 MAX_RUNS="${MAX_RUNS:-2}"           # runs at once on this host, one per repo (CODEX-CLI.md § Rules, Run limits)
 MIN_FREE_GB="${MIN_FREE_GB:-10}"    # less than this free under WORK_DIR: one run at a time
