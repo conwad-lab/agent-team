@@ -54,6 +54,11 @@ builder
 check "(d) the mid-line [Q1] reference in Flow cannot replace Quota → 1" '[ "$rc" = 1 ] && grep -Fq "cloud builder missing [Q1] from team/CLOUD.md" "$T/err"'
 cp "$SKILL/team/READING.md" "$R/team/"
 
+sed '/^\[P3\] /s/ § Rules$/ § Example/' "$SKILL/team/WHY.md" > "$R/team/WHY.md"
+builder
+check "(d) a whole-file item still needs [P3] in its declared section → 1" '[ "$rc" = 1 ] && grep -Fq "cloud builder missing [P3] from team/PARTS.md § Example" "$T/err"'
+cp "$SKILL/team/WHY.md" "$R/team/"
+
 echo '[Z99] Extra rule — binds: builder — home: team/TEAM.md' >> "$R/team/WHY.md"
 printf '\n## Outside the list\n\nExtra rule. [Z99]\n' >> "$R/team/TEAM.md"
 builder

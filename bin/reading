@@ -40,18 +40,31 @@ resolve() {
   fi
 }
 
-# A file separator (\034) introduces the path for each block of text.
-# Only a line-final ID in the rule's home counts, so Flow cannot stand in for Quota.
+# A file separator (\034) introduces each item's path and optional section.
+# Index whole files by section too, so a reference in Flow cannot replace Quota.
 check_rules() {
   [ -f team/WHY.md ] || fail "missing team/WHY.md"
   printf '%s' "$items" | awk -v role="$role" -v list="$list" '
-    FILENAME == "-" && /^\034/ { file = substr($0, 2); next }
+    FILENAME == "-" && /^\034/ {
+      item = substr($0, 2)
+      whole = !index(item, " § ")
+      section = "(intro)"
+      next
+    }
     FILENAME == "-" {
-      if ($NF ~ /^\[.*\]$/) defined[file, $NF] = 1
+      text[item] = text[item] "\n" $0
+      if (whole) {
+        if (/^## /) section = substr($0, 4)
+        else if (/^# / && section != "(intro)") section = ""
+        if (section != "") {
+          key = item " § " section
+          text[key] = text[key] "\n" $0
+        }
+      }
       next
     }
     function check(id) {
-      if (!((home, id) in defined)) {
+      if (!index(text[home], id)) {
         print "reading: " list " missing " id " from " home
         bad = 1
       }
@@ -168,7 +181,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
   fi
   if [ "$mode" != local ]; then
-    items+=$'\034'"$path"$'\n'"$body"$'\n'
+    items+=$'\034'"$item"$'\n'"$body"$'\n'
   fi
 done < team/READING.md
 finish_list
