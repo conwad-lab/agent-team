@@ -6,7 +6,7 @@ repo: conwad-lab/agent-team (main)
 
 Rulebook story.
 
-**Queue:** after AJ. No plan is written until AJ's build is merged, because both stories change `team/CLOUD.md`.
+**Queue:** built 2026-12-12 on the human's order. AJ's plan does not touch `team/CLOUD.md`; the two share `team/WHY.md` and `assets/cloud/project-instructions.md`, and the Builder merges main in.
 
 Lives in `backlog/` of agent-team. Base main 6d095cb (v0.8.24). Takes the next free patch version when built. Asked for by Conny 2026-12-05 ("Priset blev inlåsningen i Projects och en regelbok som är sex gånger så lång. Detta behöver vi åtgärda"). The lock-in half is stories AJ and AK; this is the length half.
 
@@ -41,3 +41,4 @@ The text of § Walls and § Human approval moves, so the merge workflow's `rules
 
 ## Log
 - 2026-12-05: written in the thread "Minska beroendet av Claude". Word counts taken with `wc -w` and a per-section count of `CLOUD.md` at 6d095cb, and of fltman/agent-team at 3d523bf. Not checked: what the Coordinator and the host loops are told to read today beyond `CLOUD.md` (the plan's Baseline lists it), and whether 2 000 holds for the Judge once § Data changes and § Human approval are in its list; if not, the plan says so and proposes the number.
+- 2026-12-12: plan written (`backlog/plan-AN-lasbudget-per-roll.md`); baseline measured at b7f9c15: Builder 5 719, Judge 5 846. Lists estimated at 1 740 to 1 960 words; the Judge is the tight one.
