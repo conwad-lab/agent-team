@@ -1,5 +1,7 @@
 # How this team works
 
+Cloud mode (`.team/team.md` says `mode: cloud`): stop reading here and read your list in `.claude/skills/agent-team/team/READING.md`.
+
 This repository is worked on by a small team of AI agents plus one human (named in `.team/team.md`).
 Everyone reads the project's `AGENTS.md` first, then this file.
 Roles live in `$TEAM/roles/`, templates in `$TEAM/templates/`, where `$TEAM` = `.claude/skills/agent-team/team`.
@@ -19,7 +21,7 @@ Each role works in its own clone of this repo, in its own terminal, unattended: 
 
 ## Modes
 
-`.team/team.md` says `mode: local` or `mode: cloud`. Local is what this file describes: four clones, four terminals, `bin/wait-for`. Cloud runs the same roles as Claude Code Projects threads plus Codex on GitHub, with no launcher and no human hand-offs: **read `$TEAM/CLOUD.md` right after this file; where they disagree, CLOUD.md wins.**
+`.team/team.md` says `mode: local` or `mode: cloud`. Local is what this file describes: four clones, four terminals, `bin/wait-for`. Cloud mode: the reading lists are in `$TEAM/READING.md`; a cloud role reads its own list and not this file.
 
 ## How work flows
 

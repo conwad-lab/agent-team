@@ -2,7 +2,7 @@
 
 This repo is worked on by an agent team. The team's rulebook, roles and templates are a pinned git submodule at `.claude/skills/agent-team/`.
 
-**Read `.claude/skills/agent-team/team/TEAM.md` now.** It tells you which role you are, what you own, and how handoffs work. Who the human is and which models run which role: `.team/team.md`.
+**Read `.claude/skills/agent-team/team/READING.md` now and the list for your role and mode; local mode: `team/TEAM.md`.** It tells you which role you are, what you own, and how handoffs work. Who the human is and which models run which role: `.team/team.md`.
 
 ## Project conventions
 
@@ -36,7 +36,7 @@ This repo is worked on by an agent team. The team's rulebook, roles and template
 - **Data changes:** <!-- cloud mode (CLOUD.md § Data changes): what writes to production data here (tables, stores, packages) and where packages and their review files live; exported content paths (e.g. src/data/**); the audit files the fact angle checks against -->
 - **Builder:** <!-- cloud mode: codex, codex-cli (the host Mac, team/CODEX-CLI.md) or claude, the fallback for a plan without `## Estimate`; each plan's Estimate names its own builder (CLOUD.md [T2], § Builder) -->
 - **Stories in flight:** 1 <!-- cloud mode: 1 or 2; 2 needs the main ruleset to require up-to-date branches (strict required status checks); a second story starts only when its plan's Files and the Coder extras do not overlap the first's, neither is a data change or (in a product repo) a rulebook story, the repo's open-PR cap allows, and `bin/watch` showed no `codex-quota` stall in 24 hours (CLOUD.md § Flow 3; v0.8.6) -->
-- **Runner offline after:** 30 minutes <!-- cloud mode, runner: mini: how long a required check may sit queued before the Builder reports an offline runner (CLOUD.md § Quota, Runner offline); the daily watch uses the same limit (`bin/watch --queued-after`, CLOUD.md § Routines) -->
+- **Runner offline after:** 30 minutes <!-- cloud mode, runner: mini: how long a required check may sit queued before the Builder reports an offline runner (CLOUD.md § Runner and minutes, Runner offline); the daily watch uses the same limit (`bin/watch --queued-after`, CLOUD.md § Routines) -->
 - **Human-merge paths:** <!-- cloud mode: paths that get a plan attack and that the Judge merges only on agreement with Codex, never on its word alone (CLOUD.md § Judge 5) — money, legal text, migrations, auth, secrets, the rulebook, `.claude/settings.json` (its deny list, CLOUD.md § Walls), `.github/workflows/agent-team-merge.yml` (the merge workflow, CLOUD.md § Walls) -->
 - **Auto-merge:** none <!-- cloud mode: a comma list. `release` lets the merge workflow's job `auto` merge a PR that only moves the agent-team submodule forward, once the Judge's approving review is posted on the head, Codex found no P0/P1 or M/S on the last code commit and every check is green, with no card. `rules` does the same for a `Rulebook story.` PR whose diff is green: `.team/` board and review files, `.team/team.md` and these Team settings, outside the walls (team/SETUP.md step 8 and § Walls in full). Changing this line, Guard paths, the path lists or Stories in flight is never such a PR -->
 - **Guard paths:** none <!-- cloud mode: backticked globs the `rules` class also treats as red, on top of the walls the workflow hardcodes. A PR that only adds a glob here merges on the Judge's approve; removing one takes a card -->
