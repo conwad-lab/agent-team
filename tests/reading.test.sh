@@ -73,7 +73,12 @@ sed 's|team/templates/response.md — when .*|team/templates/response.md|' "$SKI
 builder
 check "(g) on-demand item without a condition → 1" '[ "$rc" = 1 ] && grep -q "when" "$T/err"'
 
-words="$(wc -w < "$SKILL/team/CLOUD.md")"
-check "(h) team/CLOUD.md has at most 3429 words ($words)" '[ "$words" -le 3429 ]'
+if [ -e "$SKILL/.git" ] && git -C "$SKILL" rev-parse --verify --quiet origin/main >/dev/null; then
+  main_words="$(git -C "$SKILL" show origin/main:team/CLOUD.md | wc -w)"
+  words="$(wc -w < "$SKILL/team/CLOUD.md")"
+  check "(h) team/CLOUD.md is no longer than main ($words vs $main_words words)" '[ "$words" -le "$main_words" ]'
+else
+  ok "(h) team/CLOUD.md # skip no checkout or no origin/main"
+fi
 
 echo "1..$n"; exit $fail

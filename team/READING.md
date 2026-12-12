@@ -1,5 +1,7 @@
 # Reading lists
 
+For a `Rulebook story.`, [C1] requires `team/CLOUD.md` to be no longer than main unless the human's ORDER row lifts the cap. Measure both versions with the same `wc -w` on the same machine.
+
 ## cloud coordinator
 
 start:

@@ -102,6 +102,7 @@ rc=0
 list=""
 matched=0
 cloud_roles=" "
+echo "# [C1] Rulebook stories must keep team/CLOUD.md no longer than main unless the human's ORDER row lifts the cap."
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     '## '*)
