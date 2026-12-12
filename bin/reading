@@ -101,6 +101,7 @@ finish_list() {
 rc=0
 list=""
 matched=0
+cloud_roles=" "
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     '## '*)
@@ -112,6 +113,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       [ -z "$want_role" ] || [ "$role" = "$want_role" ] || continue
       [ -z "$want_mode" ] || [ "$mode" = "$want_mode" ] || continue
       list=$name
+      if [ "$mode" = cloud ]; then cloud_roles+="$role "; fi
       matched=1
       total=0
       items=""
@@ -167,4 +169,14 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < team/READING.md
 finish_list
 [ "$matched" = 1 ] || fail "no reading list for $want_role $want_mode"
+# Removing a whole cloud list must not bypass the rules that bind its role.
+if [ -z "$want_role" ] && [ -z "$want_mode" ]; then
+  for role in coordinator builder judge; do
+    if [[ "$cloud_roles" != *" $role "* ]]; then
+      list="cloud $role"
+      items=""
+      check_rules
+    fi
+  done
+fi
 exit "$rc"
