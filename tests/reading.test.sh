@@ -47,6 +47,11 @@ check "(c) missing file → 1" '[ "$rc" = 1 ] && grep -q "team/missing.md" "$T/e
 awk '/^## / { skip = ($0 == "## cloud builder") } !skip' "$SKILL/team/READING.md" > "$R/team/READING.md"
 run --root "$R"
 check "(d) removing the whole builder list still leaves its rules uncovered → 1" '[ "$rc" = 1 ] && grep -q "cloud builder missing" "$T/err"'
+awk '/^## / { in_builder = ($0 == "## cloud builder") }
+     in_builder && $0 == "- team/CLOUD.md § Quota" { next }
+     { print }' "$SKILL/team/READING.md" > "$R/team/READING.md"
+builder
+check "(d) the mid-line [Q1] reference in Flow cannot replace Quota → 1" '[ "$rc" = 1 ] && grep -Fq "cloud builder missing [Q1] from team/CLOUD.md" "$T/err"'
 cp "$SKILL/team/READING.md" "$R/team/"
 
 echo '[Z99] Extra rule — binds: builder — home: team/TEAM.md' >> "$R/team/WHY.md"

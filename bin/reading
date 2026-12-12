@@ -41,14 +41,17 @@ resolve() {
 }
 
 # A file separator (\034) introduces the path for each block of text.
-# Only a rule's home counts, so [K8] in CLOUD.md cannot stand in for CODEX-CLI.md.
+# Only a line-final ID in the rule's home counts, so Flow cannot stand in for Quota.
 check_rules() {
   [ -f team/WHY.md ] || fail "missing team/WHY.md"
   printf '%s' "$items" | awk -v role="$role" -v list="$list" '
     FILENAME == "-" && /^\034/ { file = substr($0, 2); next }
-    FILENAME == "-" { text[file] = text[file] "\n" $0; next }
+    FILENAME == "-" {
+      if ($NF ~ /^\[.*\]$/) defined[file, $NF] = 1
+      next
+    }
     function check(id) {
-      if (!index(text[home], id)) {
+      if (!((home, id) in defined)) {
         print "reading: " list " missing " id " from " home
         bad = 1
       }

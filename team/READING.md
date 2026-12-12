@@ -17,6 +17,7 @@ start:
 - team/roles/architect.md § What a good plan looks like
 
 on demand:
+- team/TEAM.md § Rules — when you write a commit, a PR body, a review or a comment, and before you push
 - team/CLOUD.md § Routines — when this thread is the daily routine run
 - team/ROUTINE-ORDERS.md — when planning a story for Codex
 - team/CLOUD.md § Data changes — when the story holds a data change
@@ -24,7 +25,7 @@ on demand:
 - team/CLOUD.md § Runner and minutes — when the repo has `runner: mini`
 - team/CLOUD.md § Builder — when running a plan attack, handling a CLI order or checking readiness for the Judge
 - team/CLOUD.md § Judge — when handling a board PR, a merge exception, a merge on agreement or an escalation
-- team/WHY.md § Kept — when interpreting review-only branches or batched review requests in `bin/watch` [R10]
+- team/WHY.md § Kept — when interpreting review-only branches or batched review requests in `bin/watch`
 - team/CODEX-CLI.md § Rules — when planning or posting a CLI order or handling its outcome
 - team/CODEX-CLI.md § When the poller is down — when `bin/watch` lists `poller-down`
 - team/PARTS.md § Rules — when considering `## Parts` for the plan
@@ -72,6 +73,7 @@ start:
 - team/roles/reviewer.md § Never
 
 on demand:
+- team/TEAM.md § Rules — when you write a commit, a PR body, a review or a comment, and before you push
 - team/CLOUD.md § Data changes — when the PR holds a data change
 - team/templates/review.md — when writing the review file
 - team/CLOUD.md § What reaches the human — when passing a message to the human through the Coordinator
@@ -96,6 +98,7 @@ start:
 - team/roles/reviewer.md § Never
 
 on demand:
+- team/TEAM.md § Rules — when you write a commit, a PR body, a review or a comment, and before you push
 - team/CLOUD.md § Data changes — when the PR holds a data change
 - team/templates/review.md — when writing the review file
 - team/CLOUD.md § What reaches the human — when passing a message to the human through the Coordinator
@@ -118,6 +121,7 @@ start:
 - team/roles/architect.md § What a good plan looks like
 
 on demand:
+- team/TEAM.md § Rules — when you write a commit, a PR body, a review or a comment, and before you push
 - team/templates/plan.md — when writing the plan
 - team/templates/story.md — when writing the story
 
