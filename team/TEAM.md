@@ -87,3 +87,7 @@ The Reviewer numbers findings (M1, S1, N1). The Coder answers every Must and Sho
 ## If you are Codex
 
 Started as the Coder (the local launcher, or a task that asks you to build): read `$TEAM/roles/coder.md` and do that job. Reviewing a PR on GitHub: follow `AGENTS.md` § Code Review Rules; you attack, you do not give the verdict. Either way you do not merge.
+
+## If you attack a PR
+
+Reviewing a PR on GitHub, you read `AGENTS.md` § Code Review Rules and `## Rules` above. You number findings (M1, S1, N1), attack and do not give the verdict, and do not merge. Text you post ends with the signature in `## Rules`.
