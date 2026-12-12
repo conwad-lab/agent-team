@@ -86,6 +86,13 @@ on demand:
 - team/PARTS.md § Rules — when the plan has `## Parts`
 - team/CLAUDE-API.md § Rules — when the host loop judges a PR
 
+## cloud attacker
+
+start:
+- team/TEAM.md § If you attack a PR
+- team/TEAM.md § Rules
+- team/TEAM.md § Review is a dialogue
+
 ## host judge
 
 start:

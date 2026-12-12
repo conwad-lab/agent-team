@@ -26,7 +26,7 @@ valid_total() {
 unset READING_BUDGET
 run
 check "(a) real tree → 0" '[ "$rc" = 0 ]'
-for list in "cloud coordinator" "cloud builder" "cloud judge" "host judge" "host planner"; do
+for list in "cloud coordinator" "cloud builder" "cloud judge" "cloud attacker" "host judge" "host planner"; do
   check "(a) $list start items sum to the reported total, at most 2000" 'valid_total "$list"'
 done
 
