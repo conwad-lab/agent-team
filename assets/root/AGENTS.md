@@ -2,7 +2,7 @@
 
 This repo is worked on by an agent team. The team's rulebook, roles and templates are a pinned git submodule at `.claude/skills/agent-team/`.
 
-**Read `.claude/skills/agent-team/team/TEAM.md` now.** It tells you which role you are, what you own, and how handoffs work. Who the human is and which models run which role: `.team/team.md`.
+**Read `.claude/skills/agent-team/team/READING.md` now and the list for your role and mode; local mode: `team/TEAM.md`.** It tells you which role you are, what you own, and how handoffs work. Who the human is and which models run which role: `.team/team.md`.
 
 ## Project conventions
 

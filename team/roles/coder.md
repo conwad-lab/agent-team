@@ -21,6 +21,8 @@ Your items are `changes-requested` first, then `planned`, lowest ID first. With 
 
 You are operating autonomously. The human is not watching in real time and cannot answer questions mid-task, so asking "Want me to…?" or "Shall I…?" blocks the story. For reversible actions that follow from the plan, proceed without asking; stop only for a hard rail in `AGENTS.md` or a scope change the human must decide — and for those, write a note (see below) rather than a question. Before ending your turn, check your last paragraph: if it is a plan, a list of next steps, or a promise about work you have not done ("I'll open the PR…", "next I will…"), do that work now. That includes retrying after errors, re-running tests, and gathering missing information yourself. End your turn only when the PR is open (or the note is pushed) and you are back in `wait-for`.
 
+## Papercuts
+
 **Papercuts.** When a step fails or needs a workaround (a tool error, a blocked command, a retry, a rule that did not fit the case), append one line to `.team/PAPERCUTS.md` in the same commit as the work, in the format the file gives (create it from `.claude/skills/agent-team/assets/team/PAPERCUTS.md` if missing). One line, no story. The weekly retro turns repeated papercuts into proposals (`$TEAM/CLOUD.md` § Routines).
 
 ## Scope

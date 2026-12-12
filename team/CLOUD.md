@@ -1,6 +1,6 @@
 # Cloud mode
 
-`.team/team.md` says `mode: cloud`: the team runs as Claude Code Projects threads plus Codex on GitHub. `TEAM.md`, the role files and the templates hold except where this file says otherwise; the launchers, `bin/` wait loops and the watchdog are not used. The human picks outcomes and answers cards, from the phone; nothing else waits for them. [M1] Rule ids are explained in `team/WHY.md`.
+`.team/team.md` says `mode: cloud`: the team runs as Claude Code Projects threads plus Codex on GitHub. The human picks outcomes and answers cards, from the phone; nothing else waits for them. [M1] See `team/WHY.md` (ids), `team/READING.md` (lists).
 
 ## Who runs what
 
@@ -18,9 +18,9 @@ Claude builds and judges, Codex attacks: two model families in every loop. [T1] 
 
 1. **PO.** The Coordinator takes the next row under **Kö**. An outcome row gets the stories that serve it, the first written, the rest named in its Log. A story has a filled-in `## Signal`. [F1]
 2. **Architect.** Read the code, run the **Baseline**, write the plan. Too big → `verdict: needs-split`; split it as PO. [F2]
-3. **Start the Builder** with only the repo, the story and plan paths, and "follow `.claude/skills/agent-team/team/CLOUD.md` § Builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings: default 1, at most 2; 2 needs `SETUP.md` step 9). A second story starts only when (a) its plan's Files plus **Coder extras** share no path with the one in flight (`.team/PAPERCUTS.md` excepted: append-only, a conflict keeps both sides), (b) in a product repo, neither is a `Rulebook story.`, (c) neither carries a data change, (d) the repo's open-PR cap allows it, a story without a PR counting as one and board PRs never, (e) `bin/watch` showed no `codex-quota` stall in 24 hours. When one merges, the other's Builder merges main in, runs **Test before commit** and requests a Codex round. A story is in flight until its PR is merged or closed, escalated or not. [F4]
+3. **Start the Builder** with only the repo, the story and plan paths, and "follow `team/READING.md` § cloud builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings: default 1, at most 2; 2 needs `SETUP.md` step 9). A second story starts only when (a) its plan's Files plus **Coder extras** share no path with the one in flight (`.team/PAPERCUTS.md` excepted: append-only, a conflict keeps both sides), (b) in a product repo, neither is a `Rulebook story.`, (c) neither carries a data change, (d) the repo's open-PR cap allows it, a story without a PR counting as one and board PRs never, (e) `bin/watch` showed no `codex-quota` stall in 24 hours. When one merges, the other's Builder merges main in, runs **Test before commit** and requests a Codex round. A story is in flight until its PR is merged or closed, escalated or not. [F4]
 3a. **Plan attack** when the plan's Files touch **Adversarial paths** or **Human-merge paths**, or for a `Rulebook story.`: Codex attacks the plan first (§ Builder 0). The Coordinator answers each M and S on its own line under the plan's `## Plan attack` (`changed in plan` or `disputed — <reason>`) and says go. [F5]
-4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `.claude/skills/agent-team/team/CLOUD.md` § Judge". [F6]
+4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `team/READING.md` § cloud judge". [F6]
 5. **Judge** rules: `request-changes` wakes the Builder; `approve` → merge or card (§ Judge 5); `escalate` → the Coordinator writes the Operatör line and puts the dispute to the human. [F7]
 6. **After merge** the Coordinator checks the `## Signal` by the next routine run and logs one line: seen, not seen, or not yet measurable. A PR closed unmerged gets a Log line with the reason. [F8]
 
@@ -29,7 +29,7 @@ Claude builds and judges, Codex attacks: two model families in every loop. [T1] 
 A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bounced` or `blocked`; no `started` in 15 minutes or no outcome in the hour ([K6]); a fix order or Codex finding to answer; a [T2] `claude` reason. On `done` the Coordinator posts `@codex review` and, on a clean head, marks the PR ready, then starts the Judge once step 5 holds. [B15]
 
 0. **Plan attack** (§ Flow 3a): post it from `templates/codex.md` on the story's issue `NNN: <story title>`, message the Coordinator `NNN plan attack: <n> findings, <link>`, and build when `## Plan attack` answers every M and S and the Coordinator says go. An error: ask once more; a second failure or no answer in an hour: tell the Coordinator, who notes it under `## Plan attack`; build the plan as it stands. Never edit the plan. [B1]
-1. Branch `feat/NNN-slug` from main, push it at once. Read the story, the plan, `AGENTS.md`, `TEAM.md`, `roles/coder.md` (this section wins). [B2]
+1. Branch `feat/NNN-slug` from main, push it at once. Read story, plan, `AGENTS.md`, `team/READING.md` § cloud builder. [B2]
 2. Build with tests; **Test before commit** before every push. Open the PR **as a draft**, title `NNN: <story title>`, a body line per acceptance criterion saying how it was shown. [B3]
    **`builder: codex`** (`codex-cli`: `team/CODEX-CLI.md`): watch Codex's PR as your own (`codex`: post the `## Work order` first); apply a bare diff unchanged and open the PR yourself. Ask for each fix with `@codex fix`. Run **Test before commit** on Codex's heads before each review or Judge request. A task that fails twice (error, nothing in an hour, a red head) you build yourself, saying so in the response file. [B4]
 2a. **Parts.** A plan with `## Parts`: start all parts at once as subagents and take each in only after `bin/part-check` passes (`team/PARTS.md`). [B14]
@@ -42,11 +42,11 @@ A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bou
 ## Judge
 
 0. **Board PRs** (`board:`): no review file, no Codex wait. List the head's paths as § Walls says; all board files and checks passing → comment `Board PR, paths checked, head <sha>` with the line `agent-team-merge: <sha>` (re-check if the head moves); else close it with one comment and tell the Coordinator. Whatever `merge:` or the path lists say. [J1]
-1. `gh pr checkout <n>`. Read the story, the plan, `AGENTS.md`, `roles/reviewer.md` and its review checks. [J2]
+1. `gh pr checkout <n>`. Read story, plan, `AGENTS.md`, `team/READING.md` § cloud judge and Team settings' Review checks file (overrides the list). [J2]
 2. Run **Test before commit** and what Team settings names. A required check on the head that is not green (§ Builder 5) is a Must fix. Every acceptance criterion gets evidence in the review file's Evidence table; one not shown is a Must fix, or an Operatör line if only the human can show it. Data change: check § Data changes 1, with the fact angle (3) in that review. `Rulebook story.`: check § Rulebook changes. [J3]
 3. **Rule on Codex**: each answered finding and each Builder dispute is `valid — fixed`, `valid — still open` (your Must fix) or `not valid — <reason>`. Then attack what Codex did not cover; on a Codex-built PR, read the whole diff. [J4]
 4. Write `.team/reviews/NNN-slug.md` from the template, commit it to the PR branch, push, post it with `gh pr review <n> --comment`. [J5]
-5. **On approve** (replaces `roles/reviewer.md` step 6). Pin the head you reviewed; wait for pending checks, never hand a PR to the human for them; send a failing check or a conflict back as the one Must fix. [J6]
+5. **On approve**. Pin the head you reviewed; wait for pending checks, never hand a PR to the human for them; send a failing check or a conflict back as the one Must fix. [J6]
    - **Exceptions** (§ Human approval) never merge on your word or on agreement: message the Coordinator `NNN approved, needs the human: <exception>` and act on § Human approval 4. [J7]
    - **Sync gate**, every route: while another story is in flight or has merged since this branch was cut, ask only for a head that contains the default branch (`git merge-base --is-ancestor origin/<default> <sha>` after a fetch), checked right before posting; else `request-changes` "merge main". If the strict ruleset refuses a racing merge, gate again when the workflow's comment wakes you. [J8]
    - **On your word** under `merge: auto`, outside **Human-merge paths** and rulebook stories: `Judge approve, head <sha>` with `agent-team-merge: <sha>`. [J9]
@@ -107,6 +107,9 @@ One digest per active day, none on quiet days: merges (on agreement with a link,
 ## Quota
 
 - Only Builder and Judge watch a PR (a Builder-less `codex-cli` PR: the Coordinator, from `done` to the Judge, with an hour reminder after each `@codex review` and ready), each its own until merged, closed or escalated, waking on PR events and messages and never re-pinging a commit beyond the one retry or the routine's one a run on a `codex-quota` head. An `@codex` task or CLI order wakes nobody: whoever posts it (a `codex-cli` order: the Coordinator) sets two reminders, at about 15 minutes and the hour. [Q1]
+
+## Runner and minutes
+
 - **Actions minutes.** A PR stays draft during Codex's attack. Every workflow with a job that installs dependencies skips its heavy jobs on drafts (`if: github.event.pull_request.draft != true`) and lists `ready_for_review` in its `pull_request` types; a new workflow keeps both. Before ready, **Test before commit** is the gate. [Q2]
 - **Self-hosted runner.** A private repo with `runner: mini` runs CI on the host Mac (`bin/runner-install`) under `team/RUNNER.md` § Rules, never on a public repo. [Q3]
 - **Runner offline.** After marking ready, or pushing after ready, under `runner: mini`, the Builder sets one reminder at **Runner offline after** (default 30 minutes) and then acts as `team/RUNNER.md` § When it is offline says. [Q4]
@@ -123,4 +126,4 @@ The human sets these up, in full in `team/SETUP.md`; no agent changes them.
 
 ## Rulebook changes
 
-A `Rulebook story.` may not make `team/CLOUD.md` longer (in a product repo: `.claude/skills/agent-team/team/CLOUD.md` at the old and new submodule pin): the Judge requests changes when the head's `wc -w` exceeds the default branch's, unless the human's ORDER row lifts it. A new rule gets an id and a `WHY.md` line. The review file answers `Remove: <rule id and why>` or `Remove: nothing, because <reason>`. [C1]
+A `Rulebook story.` may not make `team/CLOUD.md` longer (in a product repo: its submodule copy) or raise a cloud role's `bin/reading` total above `READING_BUDGET`: the Judge requests changes when the head's `wc -w` exceeds main's or `bin/reading` on the head reports a total over budget (no script on main: the head's run alone decides), unless the human's ORDER row lifts it. A new rule gets an id and a `WHY.md` line; the review file answers `Remove: <rule id and why>` or `Remove: nothing, because <reason>`. [C1]

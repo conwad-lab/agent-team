@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Resolve team/READING.md, including the heading in each section's word count.
+# Bash 3.2 (macOS). Only the start items count against READING_BUDGET.
+set -euo pipefail
+
+usage() { echo 'usage: bin/reading [--root DIR] [role] [mode]' >&2; exit 2; }
+fail() { echo "reading: $*" >&2; exit 1; }
+
+root="$(dirname "$0")/.."
+if [ "${1:-}" = --root ]; then
+  [ "$#" -ge 2 ] || usage
+  root=$2
+  shift 2
+fi
+[ "$#" -le 2 ] || usage
+want_role=${1:-}
+want_mode=${2:-}
+budget=${READING_BUDGET:-2000}
+case "$budget" in *[!0-9]*) fail "invalid READING_BUDGET: $budget" ;; esac
+if [ -d "$root/.claude/skills/agent-team/team" ]; then
+  root="$root/.claude/skills/agent-team"
+fi
+cd "$root" || fail "cannot read $root"
+[ -f team/READING.md ] || fail "missing team/READING.md"
+
+resolve() {
+  local file=$1 section=$2
+  if [ -z "$section" ]; then
+    cat "$file"
+  else
+    awk -v section="$section" '
+      BEGIN { intro = (section == "(intro)") }
+      intro && /^## / { exit }
+      intro { print; next }
+      found && /^##? / { exit }
+      $0 == "## " section { found = 1 }
+      found { print }
+      END { if (!intro && !found) exit 1 }
+    ' "$file"
+  fi
+}
+
+# A file separator (\034) introduces the path for each block of text.
+# Only a rule's home counts, so [K8] in CLOUD.md cannot stand in for CODEX-CLI.md.
+check_rules() {
+  [ -f team/WHY.md ] || fail "missing team/WHY.md"
+  printf '%s' "$items" | awk -v role="$role" -v list="$list" '
+    FILENAME == "-" && /^\034/ { file = substr($0, 2); next }
+    FILENAME == "-" { text[file] = text[file] "\n" $0; next }
+    function check(id) {
+      if (!index(text[home], id)) {
+        print "reading: " list " missing " id " from " home
+        bad = 1
+      }
+    }
+    /^\[/ {
+      if (split($0, rule, " — binds: ") != 2 || rule[2] !~ /^[[:alpha:]]/) {
+        print "reading: team/WHY.md:" FNR " missing binds: for " $1
+        bad = 1
+        next
+      }
+      if (split(rule[2], fields, " — home: ") != 2 || !fields[2]) {
+        print "reading: team/WHY.md:" FNR " missing home: for " $1
+        bad = 1
+        next
+      }
+      gsub(/[[:space:]]/, "", fields[1])
+      if (!index("," fields[1] ",", "," role ",")) next
+      home = fields[2]
+      # WHY also records consecutive rules together, e.g. [A1]–[A7].
+      if (split($1, ids, "–") == 2) {
+        prefix = ids[1]
+        sub(/[0-9]+]$/, "", prefix)
+        start = substr(ids[1], length(prefix) + 1) + 0
+        last = substr(ids[2], length(prefix) + 1) + 0
+        for (i = start; i <= last; i++) check(prefix i "]")
+      } else check($1)
+    }
+    END { exit bad }
+  ' - team/WHY.md >&2 || rc=1
+}
+
+show_total() {
+  local limit=$budget
+  if [ "$mode" = local ]; then
+    limit=unlimited
+  elif [ "$total" -gt "$budget" ]; then
+    echo "reading: $list starts with $total words, over budget $budget" >&2
+    rc=1
+  fi
+  echo "total $total of $limit"
+}
+
+finish_list() {
+  [ -n "$list" ] || return 0
+  [ -n "$phase" ] || fail "$list missing start:"
+  if [ "$phase" = start ]; then show_total; fi
+  if [ "$mode" != local ]; then check_rules; fi
+}
+
+rc=0
+list=""
+matched=0
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    '## '*)
+      finish_list
+      list=""
+      name=${line#'## '}
+      mode=${name%% *}
+      role=${name#* }
+      [ -z "$want_role" ] || [ "$role" = "$want_role" ] || continue
+      [ -z "$want_mode" ] || [ "$mode" = "$want_mode" ] || continue
+      list=$name
+      matched=1
+      total=0
+      items=""
+      phase=""
+      echo "$line"
+      continue ;;
+    ''|'# '*) continue ;;
+  esac
+  [ -n "$list" ] || continue
+  case "$line" in
+    start:) phase=start; continue ;;
+    'on demand:')
+      [ "$phase" = start ] || fail "$list expected start:"
+      show_total
+      phase=demand
+      echo "$line"
+      continue ;;
+    '- '*) item=${line#'- '} ;;
+    *) fail "$list unexpected line: $line" ;;
+  esac
+  [ -n "$phase" ] || fail "$list missing start:"
+  if [ "$phase" = demand ]; then
+    condition=${item#*' — when '}
+    if [ "$condition" = "$item" ] || [[ ! "$condition" =~ [^[:space:]] ]]; then
+      fail "$list missing ' — when ' condition: $item"
+    fi
+    item=${item%%' — when '*}
+  fi
+  path=${item%%' § '*}
+  section=""
+  if [ "$path" != "$item" ]; then
+    section=${item#*' § '}
+    [ -n "$section" ] || fail "$list missing section name: $item"
+  fi
+  [ -f "$path" ] || fail "$list missing file: $path"
+  body="$(resolve "$path" "$section")" || fail "$list cannot read: $item"
+  words="$(printf '%s\n' "$body" | wc -w)"
+  printf '%d %s\n' "$words" "$line"
+  if [ "$phase" = start ]; then
+    total=$((total + words))
+    if [ "$mode" != local ]; then
+      for term in wait-for launcher watchdog tmux ' clone' coder/ reviewer/ Seat: bin/po-wait; do
+        if [[ "$body" == *"$term"* ]]; then
+          echo "reading: $list $item contains '$term'" >&2
+          rc=1
+        fi
+      done
+    fi
+  fi
+  if [ "$mode" != local ]; then
+    items+=$'\034'"$path"$'\n'"$body"$'\n'
+  fi
+done < team/READING.md
+finish_list
+[ "$matched" = 1 ] || fail "no reading list for $want_role $want_mode"
+exit "$rc"
