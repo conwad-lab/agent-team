@@ -110,10 +110,13 @@ box_args() { # box_args NAME DIR: fills BOX_ARGS up to the mounts; the caller ad
   fi
   BOX_ARGS+=(-v "$2:/work" -w /work)
 }
-box_codex_args() { # box_codex_args MODEL: Codex's own run, on $RUN_DIR/tree; the prompt comes on stdin
+box_codex_args() { # box_codex_args MODEL [INSTALL_CMD]: Codex's own run, on $RUN_DIR/tree; the prompt comes on stdin
   box_args "$BOX_NAME" "$RUN_DIR/tree"
-  BOX_ARGS+=(-i -v "$RUN_DIR/codex-home:/home/codex/.codex" -v "$RUN_DIR/auth.json:/home/codex/.codex/auth.json:ro" "$CODEX_IMAGE"
-             codex exec -m "$1" -s danger-full-access --skip-git-repo-check -o /home/codex/.codex/last.md -)
+  BOX_ARGS+=(-i -v "$RUN_DIR/codex-home:/home/codex/.codex" -v "$RUN_DIR/auth.json:/home/codex/.codex/auth.json:ro" "$CODEX_IMAGE")
+  # the install command first, in this same container, its output in the codex-home; 97 says it failed
+  # shellcheck disable=SC2016
+  [ -z "${2:-}" ] || BOX_ARGS+=(bash -c 'bash -c "$1" < /dev/null > "$2" 2>&1 || exit 97; shift 2; exec "$@"' box "$2" /home/codex/.codex/install.log)
+  BOX_ARGS+=(codex exec -m "$1" -s danger-full-access --skip-git-repo-check -o /home/codex/.codex/last.md -)
 }
 box_proxy_args() { # the egress sidecar: the same image, tinyproxy with the allowlist, on the run's internal network
   BOX_ARGS=(run -d --rm --init --pull never --name "$BOX_NAME-proxy" --user "$CODEX_CONTAINER_USER" --cap-drop ALL --security-opt no-new-privileges
@@ -145,9 +148,9 @@ if [ "$SHOW_BOX" = 1 ]; then
     echo "CODEX_CONTAINER is not 1 in $CONF: this host runs \`codex exec -s workspace-write\` on the host itself."
   else
     BOX_NAME="cli-<run>"; RUN_DIR="$WORK_DIR/wt/<run>.box"
-    echo "Codex (the prompt on stdin):"; box_codex_args "$MODEL"; printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
-    echo "Install, Test before commit and Proof (each in its own container, the gates on a fresh export of the commit):"
-    box_args "cli-<run>-g<n>" "$RUN_DIR/gate.<n>"; BOX_ARGS+=("$CODEX_IMAGE" bash -c "<command>"); printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
+    echo "Codex (the prompt on stdin; the repo's install command runs first in the same container):"; box_codex_args "$MODEL"; printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
+    echo "Test before commit and Proof (each in its own container on a fresh export of the commit, after the install command):"
+    box_args "cli-<run>-g<n>" "$RUN_DIR/gate.<n>"; BOX_ARGS+=("$CODEX_IMAGE" bash -c "<install, then the gate>"); printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
     if [ -n "$CODEX_EGRESS" ]; then
       echo "Egress: only $CODEX_EGRESS, through the sidecar:"; box_proxy_args; printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
     else
@@ -534,31 +537,32 @@ wait_gate() {
   wait "$pid" || rc=1
   return "$rc"
 }
-# box_run DIR COMMAND LOGFILE: the command in a container of its own with DIR at /work. The command is one argument
-# to docker; the host's shell never reads it.
+# box_run DIR COMMAND LOGFILE: the install command and then the command, in a container of their own with DIR at /work.
+# Both are arguments to docker; the host's shell never reads them.
+# shellcheck disable=SC2016
+BOX_WITH_INSTALL='if [ -n "$1" ]; then bash -c "$1" || { echo "install failed before the gate: $1"; exit 1; }; fi; exec bash -c "$2"'
 box_run() {
   local name pid
   BOX_N=$((BOX_N + 1)); name="$BOX_NAME-g$BOX_N"
   box_proxy_up
   box_args "$name" "$1"
   set -m
-  dockerx "${BOX_ARGS[@]}" "$CODEX_IMAGE" bash -c "$2" > "$3" 2>&1 < /dev/null &
+  # the install command first, in this same container: what it puts outside /work (pip --user, the Go module cache)
+  # is gone with the container, so the command that needs it runs right after it
+  dockerx "${BOX_ARGS[@]}" "$CODEX_IMAGE" bash -c "$BOX_WITH_INSTALL" box "$INSTALL_CMD" "$2" > "$3" 2>&1 < /dev/null &
   pid=$!
   set +m
   wait_gate "$pid" "$name"
 }
 # gate COMMAND LOGFILE: Test before commit or the Proof, without the token. On the host: in the worktree, outside
 # Codex's sandbox. In container mode: on a fresh export of the commit, after the install command (the export has no
-# node_modules), so what is tested is what is pushed and Codex's code never runs with the Keychain in reach.
+# node_modules) in the same container, so what is tested is what is pushed and Codex's code never runs with the Keychain
+# in reach.
 gate() {
   local pid rc=0
   if [ "$BOX" = 1 ]; then
     CHECK_DIR="$RUN_DIR/gate.$((BOX_N + 1))"
     export_tree "$CHECK_DIR"
-    if [ -n "$INSTALL_CMD" ]; then
-      box_run "$CHECK_DIR" "$INSTALL_CMD" "$2.install" || rc=$?
-      if [ "$rc" != 0 ]; then { echo "install failed before the gate (\`$INSTALL_CMD\`):"; cat "$2.install"; } > "$2" 2>/dev/null; return "$rc"; fi
-    fi
     box_run "$CHECK_DIR" "$1" "$2" || rc=$?
     return "$rc"
   fi
@@ -589,13 +593,8 @@ if [ "$BOX" = 1 ]; then
   export_tree "$RUN_DIR/tree"
 fi
 if [ -n "$INSTALL_CMD" ] && [ "$BOX" = 1 ]; then
-  # in the container the install's lifecycle scripts have what Codex has and no more, so it runs on the run's own tree
-  grc=0; box_run "$RUN_DIR/tree" "$INSTALL_CMD" "$WORK_DIR/logs/$RUN_ID.install" || grc=$?
-  if [ "$grc" != 0 ]; then
-    TAIL="$(tail -n 30 "$WORK_DIR/logs/$RUN_ID.install" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
-    if [ "$grc" = 2 ]; then bounce "time limit ($(dur "$RUN_LIMIT_SEC")) during install"; fi
-    bounce "install failed (\`$INSTALL_CMD\`)"
-  fi
+  # in the container the install's lifecycle scripts have what Codex has and no more: it runs on the run's own tree, in
+  # Codex's own container just before Codex (box_codex_args), so what it installs outside /work is still there
   printf 'node_modules/\n' >> "$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
 elif [ -n "$INSTALL_CMD" ]; then
   # The install runs a manifest's lifecycle scripts outside the sandbox, so it only ever sees the default branch's tree:
@@ -640,7 +639,7 @@ $PROMPT_NET
 --- WORK ORDER (GitHub $REPO#$ISSUE, comment $ORDER_ID) ---
 $ORDER_BODY
 --- END WORK ORDER ---"
-if [ "$BOX" = 1 ]; then box_proxy_up; box_codex_args "$RUN_MODEL"; fi
+if [ "$BOX" = 1 ]; then box_proxy_up; box_codex_args "$RUN_MODEL" "$INSTALL_CMD"; fi
 set -m   # own process group: the time limit and stall watch stop Codex and everything it started
 if [ "$BOX" = 1 ]; then
   # the container is the boundary: full access inside it, network on, and nothing of the host's but the tree and the
@@ -666,6 +665,8 @@ while kill -0 "$CPID" 2>/dev/null; do
   if [ "$size" = 0 ]; then
     size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
   fi
+  # in the container the install runs first and writes no session file: its log counts as output
+  if [ "$BOX" = 1 ] && [ -f "$RUN_DIR/codex-home/install.log" ]; then size=$(( size + $(wc -c < "$RUN_DIR/codex-home/install.log" | tr -d ' ') )); fi
   if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
   if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
   elif [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
@@ -678,6 +679,10 @@ while kill -0 "$CPID" 2>/dev/null; do
 done
 wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
 [ -z "$KILLED" ] || { TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; bounce "$KILLED"; }
+if [ "$BOX" = 1 ] && [ "$CRC" = 97 ] && [ -n "$INSTALL_CMD" ] && [ ! -e "$RUN_DIR/codex-home/last.md" ]; then
+  TAIL="$(tail -n 30 "$RUN_DIR/codex-home/install.log" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
+  bounce "install failed (\`$INSTALL_CMD\`)"
+fi
 if [ "$BOX" = 1 ] && [ -f "$RUN_DIR/codex-home/last.md" ] && [ ! -L "$RUN_DIR/codex-home/last.md" ]; then cp "$RUN_DIR/codex-home/last.md" "$LAST"; fi
 
 # ---- Hinder line: the last non-empty line of Codex's last message
@@ -753,20 +758,32 @@ listed() { # listed PATH: the plan's Files names it, or a folder above it
   done <<< "$ALLOWED"
   return 1
 }
-# leaves LINK TARGET: 0 when the link's target is absolute or climbs out of the repo's root
+# leaves LINK: 0 when the symlink at repo path LINK, followed through HEAD's tree (other links on the way too), is
+# absolute, climbs out of the repo's root, or does not settle within 40 hops (a cycle)
 leaves() {
-  local depth=0 part IFS=/
-  case "$2" in /*) return 0 ;; esac
-  set -f
-  for part in $(dirname "$1"); do case "$part" in ""|.) ;; *) depth=$((depth + 1)) ;; esac; done
-  for part in $2; do
+  local hops=0 part p mode t i n old_ifs="$IFS"
+  local -a stack queue rest
+  set -f; IFS=/
+  stack=($(dirname "$1")); queue=($(git -C "$WT" cat-file blob "HEAD:$1"))
+  case "$(git -C "$WT" cat-file blob "HEAD:$1")" in /*) IFS="$old_ifs"; set +f; return 0 ;; esac
+  [ "${stack[0]:-}" != . ] || stack=()
+  while [ "${#queue[@]}" -gt 0 ]; do
+    part="${queue[0]}"; queue=("${queue[@]:1}")
     case "$part" in
-      ""|.) ;;
-      ..) depth=$((depth - 1)); if [ "$depth" -lt 0 ]; then set +f; return 0; fi ;;
-      *) depth=$((depth + 1)) ;;
+      ""|.) continue ;;
+      ..) n="${#stack[@]}"; if [ "$n" = 0 ]; then IFS="$old_ifs"; set +f; return 0; fi; unset "stack[$((n - 1))]"; stack=(${stack[@]+"${stack[@]}"}); continue ;;
     esac
+    stack=(${stack[@]+"${stack[@]}"} "$part")
+    p="${stack[*]}"
+    mode="$(IFS="$old_ifs"; git -C "$WT" ls-tree HEAD -- "$p" | awk '{print $1; exit}')"
+    [ "$mode" = 120000 ] || continue
+    hops=$((hops + 1)); t="$(git -C "$WT" cat-file blob "HEAD:$p")"
+    case "$t" in /*) hops=99 ;; esac
+    if [ "$hops" -gt 40 ]; then IFS="$old_ifs"; set +f; return 0; fi
+    n="${#stack[@]}"; unset "stack[$((n - 1))]"; stack=(${stack[@]+"${stack[@]}"})
+    rest=($t); queue=(${rest[@]+"${rest[@]}"} ${queue[@]+"${queue[@]}"})
   done
-  set +f
+  IFS="$old_ifs"; set +f
   return 1
 }
 # links_out: the first symlink this run added or changed whose target leaves the repo
@@ -778,7 +795,7 @@ links_out() {
     case "$meta" in 120000\ *) ;; *) continue ;; esac
     sha="${meta##* }"
     [ "$(git -C "$WT" rev-parse -q --verify "$START_SHA:$path" 2>/dev/null || true)" != "$sha" ] || continue
-    if leaves "$path" "$(git -C "$WT" cat-file blob "$sha")"; then printf '%s' "$path"; return 0; fi
+    if leaves "$path"; then printf '%s' "$path"; return 0; fi
   done < <(git -C "$WT" ls-tree -r -z HEAD)
   return 0
 }

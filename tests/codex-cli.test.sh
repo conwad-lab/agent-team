@@ -713,6 +713,8 @@ case "$mode" in
   linkout) echo hi > hello.txt; ln -s /etc/passwd out; printf 'Hinder: inga\n' > "$last" ;;
   linkup)  echo hi > hello.txt; mkdir -p d; ln -s ../../x d/up; printf 'Hinder: inga\n' > "$last" ;;
   linkin)  mkdir -p d; ln -s ../hello.txt d/in; echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
+  linkvia) echo hi > hello.txt; mkdir -p a; ln -s .. a/up; ln -s a/up/../outside out; printf 'Hinder: inga\n' > "$last" ;;
+  linkloop) echo hi > hello.txt; ln -s l2/x l1; ln -s l1/y l2; printf 'Hinder: inga\n' > "$last" ;;
   dotgit)  echo hi > hello.txt; mkdir -p sub/.git; printf 'Hinder: inga\n' > "$last" ;;
 esac
 C
@@ -725,15 +727,15 @@ box_on
 seed_line '- **Install:** `echo "install in $PWD" >> "$ST/order"`'; reset ok; GH_TOKEN=t1 GITHUB_TOKEN=t2 tick
 check "container: done, branch pushed with Codex's file, Test before commit green" 'last_comment | head -1 | grep -qx "codex-cli: done" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi && last_comment | grep -qF "Test before commit: green"'
 check "container: Codex ran inside, with full access there and no sandbox flag of the host's" 'grep -q "^IN_BOX=1$" $ST/codex_env && grep -q -- "exec -m gpt-6.3-astra -s danger-full-access --skip-git-repo-check -o " $ST/codex_args && ! grep -q workspace-write $ST/docker'
-check "container: every run is non-root, without capabilities or new privileges, limited, the image by id and never pulled" '[ "$(runs | wc -l)" = 4 ] && [ "$(runs | grep -c -- "--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --memory 8g --cpus 4 --pids-limit 4096 .* sha256:feed ")" = 4 ] && [ "$(runs | grep -c -- "--pull never")" = 4 ]'
+check "container: every run is non-root, without capabilities or new privileges, limited, the image by id and never pulled" '[ "$(runs | wc -l)" = 2 ] && [ "$(runs | grep -c -- "--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --memory 8g --cpus 4 --pids-limit 4096 .* sha256:feed ")" = 2 ] && [ "$(runs | grep -c -- "--pull never")" = 2 ]'
 check "container: no -e, no token, no Keychain, no config and no home folder in any docker call" '! grep -q -- " -e " $ST/docker && ! sed "s/ sha256:feed .*//" $ST/docker | grep -qE "GH_TOKEN|GITHUB_TOKEN|Keychain|\.config|find-generic-password" && ! grep -qF "$FAKE_TOKEN" $ST/docker && ! grep -q -- "-v $T/home" $ST/docker && ! grep -Eq "^(GH_|GITHUB_)(ENTERPRISE_)?TOKEN=" $ST/docker_client_env'
-check "container: the only mounts are the run's tree, its codex-home and a read-only copy of auth.json; the gates get the tree alone" '[ "$(runs | grep "codex exec" | grep -o -- " -v [^ ]*" | wc -l)" = 3 ] && runs | grep "codex exec" | grep -q -- "-v $T/work/wt/[^ /]*\.box/auth\.json:/home/codex/\.codex/auth\.json:ro" && [ "$(runs | grep "bash -c" | grep -o -- " -v [^ ]*" | grep -c -v -- "-v $T/work/wt/[^ /]*\.box/[a-z.0-9]*:/work$")" = 0 ] && [ "$(grep -o -- " -v [^ ]*" $ST/docker | grep -c -v "^ -v $T/work/wt/")" = 0 ]'
-check "container: install, Codex, then install and the gate on a fresh export of the commit" '[ "$(sed -e "s#$T/work/wt/[^/]*\.box/##" $ST/order)" = "$(printf "install in tree\ncodex\ninstall in gate.2")" ] && runs | sed -n 4p | grep -q "bash -c test -f hello.txt"'
+check "container: the only mounts are the run's tree, its codex-home and a read-only copy of auth.json; the gates get the tree alone" '[ "$(runs | grep "codex exec" | grep -o -- " -v [^ ]*" | wc -l)" = 3 ] && runs | grep "codex exec" | grep -q -- "-v $T/work/wt/[^ /]*\.box/auth\.json:/home/codex/\.codex/auth\.json:ro" && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | wc -l)" = 1 ] && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | grep -c -v -- "-v $T/work/wt/[^ /]*\.box/[a-z.0-9]*:/work$")" = 0 ] && [ "$(grep -o -- " -v [^ ]*" $ST/docker | grep -c -v "^ -v $T/work/wt/")" = 0 ]'
+check "container: install then Codex in one container, then install and the gate in one container on a fresh export of the commit" '[ "$(sed -e "s#$T/work/wt/[^/]*\.box/##" $ST/order)" = "$(printf "install in tree\ncodex\ninstall in gate.1")" ] && runs | sed -n 1p | grep -q "codex exec" && runs | sed -n 2p | grep -q "gate\.1:/work .* test -f hello.txt"'
 check "container: the run's directory, the sign-in copy and the worktree are gone; the token is in no log" '[ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && ! grep -rqF "$FAKE_TOKEN" $T/work $T/out $T/err && grep -q "^docker ps -aq --filter name=cli-" $ST/docker'
 seed_undo
 
 reset red; tick
-check "container, test red: the gate ran in the container, the host pushed the branch" 'last_comment | grep -qx "Reason: test red" && remote_has feat/001-x && runs | grep -q "bash -c test -f hello.txt"'
+check "container, test red: the gate ran in the container, the host pushed the branch" 'last_comment | grep -qx "Reason: test red" && remote_has feat/001-x && runs | grep -v "codex exec" | grep -q "test -f hello.txt"'
 reset token; tick
 check "container: the push guard still runs on the host and stops a token in the diff" 'last_comment | grep -q "^Reason: guard: the diff contains a GitHub token" && ! remote_has feat/001-x'
 reset linkout; tick
@@ -742,6 +744,10 @@ reset linkup; tick
 check "container: a new symlink that climbs out of the repo is refused" 'last_comment | grep -q "^Reason: guard: the symlink d/up points outside the repo" && ! remote_has feat/001-x'
 reset linkin; tick
 check "container: a symlink that stays inside the repo is pushed as a link" 'last_comment | head -1 | grep -qx "codex-cli: done" && git --git-dir="$REMOTE/o/r.git" ls-tree feat/001-x d/in | grep -q "^120000 "'
+reset linkvia; tick
+check "container: a symlink that leaves the repo through another symlink is refused" 'last_comment | grep -q "^Reason: guard: the symlink out points outside the repo" && ! remote_has feat/001-x'
+reset linkloop; tick
+check "container: symlinks that never settle are refused" 'last_comment | grep -q "^Reason: guard: the symlink .* points outside the repo" && ! remote_has feat/001-x'
 reset dotgit; tick
 check "container: a .git entry made in the tree is refused before git reads it" 'last_comment | grep -q "^Reason: guard: the container left a .git entry in the tree" && ! remote_has feat/001-x'
 
@@ -751,6 +757,18 @@ printf -- '- **Test before commit:** `test -f hello.txt && echo formatted > hell
 git -C "$T/fmt" -c user.name=t -c user.email=t@t commit -qam "fmt gate" && git -C "$T/fmt" push -q origin main
 tick
 check "container: a gate that rewrites a tracked file is bounced" 'last_comment | grep -q "^Reason: Test before commit changed tracked files" && last_comment | grep -q "hello.txt" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi'
+
+# what the install leaves outside /work (pip --user, a module cache) is there for Codex and for the gate: same container
+reset ok; rm -rf "$T/fmt"; git clone -q "$REMOTE/o/r.git" "$T/fmt"
+printf -- '- **Test before commit:** `test -f hello.txt && test -f "$HOME/dep"`\n- **Install:** `echo dep > "$HOME/dep"`\n' > "$T/fmt/AGENTS.md"
+git -C "$T/fmt" -c user.name=t -c user.email=t@t commit -qam "home install" && git -C "$T/fmt" push -q origin main
+tick
+check "container: an install that writes outside /work still serves the gate" 'last_comment | head -1 | grep -qx "codex-cli: done" && last_comment | grep -qF "Test before commit: green"'
+reset ok; rm -rf "$T/fmt"; git clone -q "$REMOTE/o/r.git" "$T/fmt"
+printf -- '- **Test before commit:** `test -f hello.txt`\n- **Install:** `echo no registry >&2; exit 3`\n' > "$T/fmt/AGENTS.md"
+git -C "$T/fmt" -c user.name=t -c user.email=t@t commit -qam "bad install" && git -C "$T/fmt" push -q origin main
+tick
+check "container: a failing install is bounced as install failed with its output, Codex never called" 'last_comment | grep -q "^Reason: install failed" && last_comment | grep -q "no registry" && [ ! -e $ST/codex_args ] && ! remote_has feat/001-x'
 
 # Docker down, no sign-in file, a stalled run
 reset ok; touch "$ST/docker_down"; tick
