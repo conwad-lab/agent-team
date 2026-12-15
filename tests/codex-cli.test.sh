@@ -716,6 +716,7 @@ case "$mode" in
   linkvia) echo hi > hello.txt; mkdir -p a; ln -s .. a/up; ln -s a/up/../outside out; printf 'Hinder: inga\n' > "$last" ;;
   linkloop) echo hi > hello.txt; ln -s l2/x l1; ln -s l1/y l2; printf 'Hinder: inga\n' > "$last" ;;
   lastlink) echo hi > hello.txt; echo "HOSTSECRET" > "$ST/hostsecret"; printf 'Hinder: inga\n' >> "$ST/hostsecret"; rm -f "$last"; ln -s "$ST/hostsecret" "$last" ;;
+  sessonly) mkdir -p "$(dirname "$sess")"; n=0; while [ "$n" -lt 8 ]; do echo x >> "$sess"; sleep 1; n=$((n+1)); done; echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
   dotgit)  echo hi > hello.txt; mkdir -p sub/.git; printf 'Hinder: inga\n' > "$last" ;;
 esac
 C
@@ -778,6 +779,8 @@ reset ok; touch "$ST/docker_down"; tick
 check "container: Docker not answering is bounced as container host down, Codex never called" 'last_comment | grep -q "^Reason: container host down" && [ ! -e $ST/codex_args ] && ! runs >/dev/null'
 reset ok; mv "$T/home/.codex/auth.json" "$T/auth.away"; tick; mv "$T/auth.away" "$T/home/.codex/auth.json"
 check "container: no Codex sign-in file is a bounce that says so" 'last_comment | grep -q "^Reason: container: no Codex sign-in file" && [ ! -e $ST/codex_args ]'
+reset sessonly; tick
+check "container: session files are the container's and are not what the stall watch reads" 'last_comment | grep -q "^Reason: stalled"'
 reset stall; tick
 check "container: a stalled run is stopped by removing its container" 'last_comment | grep -q "^Reason: stalled" && grep -q "^docker rm -f cli-[0-9TZ-]*$" $ST/docker && ! pgrep -f "sleep 30" >/dev/null'
 

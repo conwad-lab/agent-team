@@ -585,12 +585,11 @@ if [ "$BOX" = 1 ]; then
   # message, a config.toml of ours: never the host's, which may name MCP servers) and a copy of the sign-in file
   BOX_NAME="cli-$RUN_ID"; RUN_DIR="$WORK_DIR/wt/$RUN_ID.box"
   WT_GD="$(git -C "$WT" rev-parse --absolute-git-dir)"
-  mkdir -p "$RUN_DIR/codex-home/sessions"
+  mkdir -p "$RUN_DIR/codex-home"
   [ -r "$CODEX_AUTH" ] || bounce "container: no Codex sign-in file at $CODEX_AUTH (run \`codex login\` on $HOST)"
   cp "$CODEX_AUTH" "$RUN_DIR/auth.json"; chmod 600 "$RUN_DIR/auth.json"
   : > "$RUN_DIR/codex-home/config.toml"
   [ -z "$CODEX_EFFORT" ] || printf 'model_reasoning_effort = "%s"\n' "$CODEX_EFFORT" > "$RUN_DIR/codex-home/config.toml"
-  SESSIONS_DIR="$RUN_DIR/codex-home/sessions"
   export_tree "$RUN_DIR/tree"
 fi
 if [ -n "$INSTALL_CMD" ] && [ "$BOX" = 1 ]; then
@@ -661,13 +660,18 @@ while kill -0 "$CPID" 2>/dev/null; do
   now=$(date +%s)
   # only this run's session files (they name its worktree as cwd), so another run's output does not keep a stalled one
   # alive; none names it (another file format): every newer session file, as before
+  if [ "$BOX" = 1 ]; then
+    # container mode: the session files are the container's to write, so the host opens none of them (a file name or
+    # a link there could point it anywhere). Activity is the run's own output, which docker hands the host: the
+    # install's and Codex's progress lines
+    size="$(wc -c < "$OUT" | tr -d ' ')"
+  else
   size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec grep -lF -- "$WT" {} + 2>/dev/null || true; } \
             | while IFS= read -r sf; do cat "$sf"; done | wc -c | tr -d ' ')"
   if [ "$size" = 0 ]; then
     size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
   fi
-  # in the container the install runs first and writes no session file: the run's own output (a host file) counts too
-  if [ "$BOX" = 1 ]; then size=$(( size + $(wc -c < "$OUT" | tr -d ' ') )); fi
+  fi
   if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
   if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
   elif [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
