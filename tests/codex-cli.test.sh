@@ -661,6 +661,14 @@ reset red; printf '#!/bin/sh\nexit 1\n' > "$REMOTE/o/r.git/hooks/pre-receive"; c
 rm -f "$REMOTE/o/r.git/hooks/pre-receive"
 check "test red, push refused: the work is kept as a patch and the outcome says where" '! remote_has feat/001-x && last_comment | grep -q "^Reason: test red; push failed, work kept at $T/work/kept/.*\.patch" && ls $T/work/kept/*.patch >/dev/null && grep -q "other.txt" $T/work/kept/*.patch && ! last_comment | grep -q "^Branch:"'
 
+# AQ review P1: the install only ever sees the default branch's tree; a fix order installs in a snapshot of main
+seed_line '- **Install:** `pwd >> "$ST/instdir"; mkdir -p node_modules; echo m > node_modules/m`'; reset ok; tick
+check "install in a build run: in the run's own worktree, node_modules never committed" 'tail -1 $ST/instdir | grep -q "/wt/[^/]*$" && ! tail -1 $ST/instdir | grep -q "\.inst$" && ! git --git-dir="$REMOTE/o/r.git" show feat/001-x:node_modules/m >/dev/null 2>&1 && remote_has feat/001-x'
+jq --arg b "$FIX" '. + [{id: 5000, user: {login: "conwad-lab"}, body: $b}]' "$ST/comments_5.json" > "$T/c.json" && mv "$T/c.json" "$ST/comments_5.json"
+echo fixonly > "$ST/mode"; : > "$ST/instdir"; tick
+check "install in a fix run: in a throwaway snapshot of main, then moved over and removed" 'tail -1 $ST/instdir | grep -q "\.inst$" && last_comment | head -1 | grep -qx "codex-cli: done" && ! git --git-dir="$REMOTE/o/r.git" show feat/001-x:node_modules/m >/dev/null 2>&1 && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ]'
+seed_undo
+
 echo
 [ "$fail" = 0 ] && echo "all $n passed" || echo "FAILED"
 exit "$fail"

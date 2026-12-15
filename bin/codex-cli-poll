@@ -315,7 +315,7 @@ $SIGN"
     mkdir -p "$PENDING"; printf '%s %s\n%s' "$REPO" "$ISSUE" "$body" > "$PENDING/$RUN_ID"
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "$OUTCOME${REASON:+: $REASON}" "$mins" "$WORK_DIR/logs/$RUN_ID.*" >> "$RUNS_LOG"
-  rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.pr.json"
+  rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.diff.names" "$WORK_DIR/wt/$RUN_ID.pr.json"
   if [ -n "$WT" ] && [ -n "$CLONE" ]; then
     git -C "$CLONE" worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"
     git -C "$CLONE" worktree prune 2>/dev/null || true
@@ -423,7 +423,22 @@ mkdir -p "$WORK_DIR/logs"
 INSTALL_CMD="$(settings_cmd '**Install:**')"
 if [ -z "$INSTALL_CMD" ] && git -C "$CLONE" cat-file -e "origin/$DEF:package-lock.json" 2>/dev/null; then INSTALL_CMD="npm ci"; fi
 if [ -n "$INSTALL_CMD" ]; then
+  # The install runs a manifest's lifecycle scripts outside the sandbox, so it only ever sees the default branch's tree:
+  # in the worktree itself when that is cut from the default branch, else (a fix order, a branch that already exists)
+  # in a throwaway worktree of the default branch whose node_modules is then moved over. [K10]
+  REAL_WT="$WT"; INST_WT=""
+  if [ "$REMOTE_HAS_BRANCH" = 1 ]; then
+    INST_WT="$WORK_DIR/wt/$RUN_ID.inst"
+    git -C "$CLONE" worktree add --quiet --detach "$INST_WT" "origin/$DEF" || bounce "install worktree failed"
+    WT="$INST_WT"
+  fi
   grc=0; gate "$INSTALL_CMD" "$WORK_DIR/logs/$RUN_ID.install" || grc=$?
+  WT="$REAL_WT"
+  if [ "$grc" = 0 ] && [ -n "$INST_WT" ] && [ -d "$INST_WT/node_modules" ]; then mv "$INST_WT/node_modules" "$WT/node_modules" || grc=1; fi
+  if [ -n "$INST_WT" ]; then
+    git -C "$CLONE" worktree remove --force "$INST_WT" 2>/dev/null || rm -rf "$INST_WT"
+    git -C "$CLONE" worktree prune 2>/dev/null || true
+  fi
   if [ "$grc" != 0 ]; then
     TAIL="$(tail -n 30 "$WORK_DIR/logs/$RUN_ID.install" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
     if [ "$grc" = 2 ]; then bounce "time limit ($(dur "$RUN_LIMIT_SEC")) during install"; fi
@@ -541,7 +556,10 @@ guard_ok() {
   local p
   GUARD_REASON=""
   # --text: binary files are scanned as bytes too, not shown as "Binary files differ"
-  git -C "$WT" log -p --text --no-ext-diff --no-textconv "$PUSH_BASE..HEAD" > "$DIFF"
+  # called in a conditional, where set -e is off: every command that feeds the scan is checked by hand and fails closed
+  git -C "$WT" log -p --text --no-ext-diff --no-textconv "$PUSH_BASE..HEAD" > "$DIFF" || { GUARD_REASON="guard: could not read the diff"; return 1; }
+  git -C "$WT" diff -z --no-renames --name-only "$PUSH_BASE...HEAD" > "$DIFF.names" || { GUARD_REASON="guard: could not list the changed files"; return 1; }
+  if [ -z "$TOKEN" ]; then GUARD_REASON="guard: no token to scan for"; return 1; fi
   if grep -aqF -f <(printf '%s\n' "$TOKEN") "$DIFF" || grep -aqE 'github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}' "$DIFF"; then
     GUARD_REASON="guard: the diff contains a GitHub token"; return 1
   fi
@@ -550,7 +568,7 @@ guard_ok() {
       .github/*|.claude/settings.json|.claude/settings.local.json|.claude/skills/agent-team|.claude/skills/agent-team/*|.codex/*|.gitmodules)
         if ! listed "$p"; then GUARD_REASON="guard: $p is a wall file the plan's Files do not list"; return 1; fi ;;
     esac
-  done < <(git -C "$WT" diff -z --no-renames --name-only "$PUSH_BASE...HEAD")
+  done < "$DIFF.names"
   return 0
 }
 # bounce_keep REASON: a bounce after the poller committed Codex's work (a gate went red or ran out of time). Push the
