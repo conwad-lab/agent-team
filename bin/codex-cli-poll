@@ -315,7 +315,7 @@ $SIGN"
     mkdir -p "$PENDING"; printf '%s %s\n%s' "$REPO" "$ISSUE" "$body" > "$PENDING/$RUN_ID"
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "$OUTCOME${REASON:+: $REASON}" "$mins" "$WORK_DIR/logs/$RUN_ID.*" >> "$RUNS_LOG"
-  rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.pr.json"
+  rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.diff.names" "$WORK_DIR/wt/$RUN_ID.pr.json"
   if [ -n "$WT" ] && [ -n "$CLONE" ]; then
     git -C "$CLONE" worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"
     git -C "$CLONE" worktree prune 2>/dev/null || true
@@ -386,15 +386,76 @@ git -C "$CLONE" worktree add --quiet -b "cli/$RUN_ID" "$WT" "$BASE_REF" || bounc
 gitc -C "$WT" submodule update --init --quiet --depth 1 >/dev/null 2>&1 || true
 START_SHA="$(git -C "$WT" rev-parse HEAD)"
 
-# ---- run Codex: sandboxed to the worktree, no network, no token; time limit and stall watch
+# settings_cmd LABEL: the command on AGENTS.md's `LABEL` line on the default branch (never Codex's diff): the backticked
+# parts joined with &&, else the bare text, comments dropped
+settings_cmd() {
+  local v
+  v="$(git -C "$CLONE" show "origin/$DEF:AGENTS.md" 2>/dev/null | grep -m1 -F "$1" | sed -e "s/.*$(printf '%s' "$1" | sed 's/[*]/\\*/g')//" -e 's/<!--.*-->//g' || true)"
+  if printf '%s' "$v" | grep -q '`'; then
+    printf '%s' "$v" | grep -o '`[^`]*`' | tr -d '`' | awk 'NF { printf "%s%s", (n++ ? " && " : ""), $0 }'
+  else
+    printf '%s' "$v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  fi
+}
+# gate COMMAND LOGFILE: run it in the worktree, outside the sandbox, without the token, in its own process group so
+# the run's deadline can stop it and everything it started. 0 green, 1 red, 2 stopped at the time limit.
+gate() {
+  local pid rc=0
+  set -m
+  (cd "$WT" && exec env $NO_GH_TOKENS bash -c "$1") > "$2" 2>&1 &
+  pid=$!
+  set +m
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $(( $(date +%s) - START )) -ge "$RUN_LIMIT_SEC" ]; then
+      kill -TERM -- "-$pid" 2>/dev/null || true; sleep 2; kill -KILL -- "-$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 2
+    fi
+    sleep "$POLL_SEC"
+  done
+  wait "$pid" || rc=1
+  return "$rc"
+}
+# ---- install dependencies outside the sandbox, without the token, before Codex starts: Codex has no network, so
+# it can run the tests offline only against what is already installed. The command is the `**Install:**` line of
+# AGENTS.md on the default branch (never Codex's diff), else `npm ci` when the default branch has a lockfile, else none.
 mkdir -p "$WORK_DIR/logs"
+INSTALL_CMD="$(settings_cmd '**Install:**')"
+if [ -z "$INSTALL_CMD" ] && git -C "$CLONE" cat-file -e "origin/$DEF:package-lock.json" 2>/dev/null; then INSTALL_CMD="npm ci"; fi
+if [ -n "$INSTALL_CMD" ]; then
+  # The install runs a manifest's lifecycle scripts outside the sandbox, so it only ever sees the default branch's tree:
+  # in the worktree itself when that is cut from the default branch, else (a fix order, a branch that already exists)
+  # in a throwaway worktree of the default branch whose node_modules is then moved over. [K10]
+  REAL_WT="$WT"; INST_WT=""
+  if [ "$REMOTE_HAS_BRANCH" = 1 ]; then
+    INST_WT="$WORK_DIR/wt/$RUN_ID.inst"
+    git -C "$CLONE" worktree add --quiet --detach "$INST_WT" "origin/$DEF" || bounce "install worktree failed"
+    WT="$INST_WT"
+  fi
+  grc=0; gate "$INSTALL_CMD" "$WORK_DIR/logs/$RUN_ID.install" || grc=$?
+  WT="$REAL_WT"
+  if [ "$grc" = 0 ] && [ -n "$INST_WT" ] && [ -d "$INST_WT/node_modules" ]; then mv "$INST_WT/node_modules" "$WT/node_modules" || grc=1; fi
+  if [ -n "$INST_WT" ]; then
+    git -C "$CLONE" worktree remove --force "$INST_WT" 2>/dev/null || rm -rf "$INST_WT"
+    git -C "$CLONE" worktree prune 2>/dev/null || true
+  fi
+  if [ "$grc" != 0 ]; then
+    TAIL="$(tail -n 30 "$WORK_DIR/logs/$RUN_ID.install" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
+    if [ "$grc" = 2 ]; then bounce "time limit ($(dur "$RUN_LIMIT_SEC")) during install"; fi
+    bounce "install failed (\`$INSTALL_CMD\`)"
+  fi
+  # installed trees are not Codex's work: never committed, whatever the repo's .gitignore says
+  printf 'node_modules/\n' >> "$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+fi
+
+# ---- run Codex: sandboxed to the worktree, no network, no token; time limit and stall watch
 LAST="$WORK_DIR/logs/$RUN_ID.last.md"; OUT="$WORK_DIR/logs/$RUN_ID.out"; MARK="$WORK_DIR/wt/$RUN_ID.mark"
 : > "$MARK"
 PROMPT="You are the Coder for this repository, started headless by the agent-team host poller (team/CODEX-CLI.md in the agent-team rulebook). Follow the work order below exactly; it comes from the story's plan.
 - Work only inside this directory. Do not commit, push or open a pull request: the poller does that when you finish.
 - Do not touch .github/, .claude/, .codex/ or .gitmodules unless the order's May touch lists them.
 - A step that needs a design choice, a file outside May touch or anything the order does not settle: stop and list it under Hinder.
-- You run offline on purpose. Do not run npm ci, npm install or any command that needs the network, and do not run the repo's tests or its Test before commit: the poller runs them after you finish, outside this sandbox and with network. Not being able to run them is no Hinder item; write the code and list nothing for it.
+- You run offline on purpose, but the dependencies are already installed. Run the repo's tests and the Test before commit commands that work offline, and fix what is red before you finish. Do not run npm ci, npm install or anything else that fetches. A test that needs the network is no Hinder item; the poller runs the full Test before commit and the Proof afterwards, outside this sandbox, and they decide. Say in your last message which tests you ran.
 - End your final message with exactly one last line: 'Hinder: inga' or 'Hinder: <short list>'.
 
 --- WORK ORDER (GitHub $REPO#$ISSUE, comment $ORDER_ID) ---
@@ -472,47 +533,78 @@ fi
 HEAD_NOW="$(git -C "$WT" rev-parse HEAD)"
 [ "$HEAD_NOW" != "$START_SHA" ] || { [ "$BLOCKED" = 1 ] && { OUTCOME=blocked; finish; }; bounce "no changes"; }
 
-# ---- Test before commit, read from the default branch (never from Codex's diff), run outside the sandbox without the token
-TBC="$(git -C "$CLONE" show "origin/$DEF:AGENTS.md" 2>/dev/null | grep -m1 -F '**Test before commit:**' | sed -e 's/.*\*\*Test before commit:\*\*//' -e 's/<!--.*-->//g' || true)"
-if printf '%s' "$TBC" | grep -q '`'; then
-  TBC="$(printf '%s' "$TBC" | grep -o '`[^`]*`' | tr -d '`' | awk 'NF { printf "%s%s", (n++ ? " && " : ""), $0 }')"
-else
-  TBC="$(printf '%s' "$TBC" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+# ---- push guard: the token, or a wall file the plan does not list, never leaves the host. guard_ok returns 1 with the
+# reason in GUARD_REASON instead of bouncing, so a bounce that keeps the work can ask it first.
+PUSH_BASE="origin/$DEF"; [ "$REMOTE_HAS_BRANCH" = 1 ] && PUSH_BASE="origin/$BRANCH"
+DIFF="$WORK_DIR/wt/$RUN_ID.diff"
+ALLOWED=""
+if [ -n "$PLAN" ]; then
+  ALLOWED="$(git -C "$CLONE" show "origin/$DEF:$PLAN" 2>/dev/null \
+    | awk '/^## Files/ {on=1; next} /^## / {on=0} on' | grep -o '`[^`]*`' | tr -d '`' || true)"
 fi
-# gate COMMAND LOGFILE: run it in the worktree, outside the sandbox, without the token, in its own process group so
-# the run's deadline can stop it and everything it started. 0 green, 1 red, 2 stopped at the time limit.
-gate() {
-  local pid rc=0
-  set -m
-  (cd "$WT" && exec env $NO_GH_TOKENS bash -c "$1") > "$2" 2>&1 &
-  pid=$!
-  set +m
-  while kill -0 "$pid" 2>/dev/null; do
-    if [ $(( $(date +%s) - START )) -ge "$RUN_LIMIT_SEC" ]; then
-      kill -TERM -- "-$pid" 2>/dev/null || true; sleep 2; kill -KILL -- "-$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
-      return 2
-    fi
-    sleep "$POLL_SEC"
-  done
-  wait "$pid" || rc=1
-  return "$rc"
+listed() { # listed PATH: the plan's Files names it, or a folder above it
+  local a
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    a="${a%/\*\*}"; a="${a%/}"
+    [ "$1" = "$a" ] || [ "${1#"$a"/}" != "$1" ] && return 0
+  done <<< "$ALLOWED"
+  return 1
 }
+GUARD_REASON=""
+guard_ok() {
+  local p
+  GUARD_REASON=""
+  # --text: binary files are scanned as bytes too, not shown as "Binary files differ"
+  # called in a conditional, where set -e is off: every command that feeds the scan is checked by hand and fails closed
+  git -C "$WT" log -p --text --no-ext-diff --no-textconv "$PUSH_BASE..HEAD" > "$DIFF" || { GUARD_REASON="guard: could not read the diff"; return 1; }
+  git -C "$WT" diff -z --no-renames --name-only "$PUSH_BASE...HEAD" > "$DIFF.names" || { GUARD_REASON="guard: could not list the changed files"; return 1; }
+  if [ -z "$TOKEN" ]; then GUARD_REASON="guard: no token to scan for"; return 1; fi
+  if grep -aqF -f <(printf '%s\n' "$TOKEN") "$DIFF" || grep -aqE 'github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}' "$DIFF"; then
+    GUARD_REASON="guard: the diff contains a GitHub token"; return 1
+  fi
+  while IFS= read -r -d '' p; do
+    case "$p" in
+      .github/*|.claude/settings.json|.claude/settings.local.json|.claude/skills/agent-team|.claude/skills/agent-team/*|.codex/*|.gitmodules)
+        if ! listed "$p"; then GUARD_REASON="guard: $p is a wall file the plan's Files do not list"; return 1; fi ;;
+    esac
+  done < "$DIFF.names"
+  return 0
+}
+# bounce_keep REASON: a bounce after the poller committed Codex's work (a gate went red or ran out of time). Push the
+# branch, never forced, when the guard is clean and the label is still on; a failed push keeps a patch under
+# $WORK_DIR/kept. A guard bounce, a removed label or a lost claim never come here. [K11]
+bounce_keep() {
+  local why="$1" patch
+  if guard_ok && has_label "$REPO" "$ISSUE"; then
+    if gitc -C "$WT" push --quiet origin "HEAD:refs/heads/$BRANCH" 2>/dev/null; then
+      HEAD_SHA="$HEAD_NOW"
+    else
+      mkdir -p "$WORK_DIR/kept"; patch="$WORK_DIR/kept/$RUN_ID.patch"
+      git -C "$WT" format-patch --stdout "$PUSH_BASE..HEAD" > "$patch" 2>/dev/null || true
+      why="$why; push failed, work kept at $patch"
+    fi
+  fi
+  bounce "$why"
+}
+
+# ---- Test before commit, read from the default branch (never from Codex's diff), run outside the sandbox without the token
+TBC="$(settings_cmd '**Test before commit:**')"
 if [ "$BLOCKED" = 0 ]; then
   if [ -z "$TBC" ]; then TEST_RESULT="not named in AGENTS.md (the Builder runs it)"
   else
     grc=0; gate "$TBC" "$OUT.test" || grc=$?
     if [ "$grc" = 2 ]; then
       TEST_RESULT="stopped at the time limit (\`$TBC\`)"; TAIL="$(tail -n 30 "$OUT.test")"
-      bounce "time limit ($(dur "$RUN_LIMIT_SEC")) during Test before commit"
+      bounce_keep "time limit ($(dur "$RUN_LIMIT_SEC")) during Test before commit"
     fi
     if [ "$grc" = 0 ]; then TEST_RESULT="green (\`$TBC\`)"
-    else TEST_RESULT="red (\`$TBC\`)"; TAIL="$(tail -n 30 "$OUT.test")"; TAIL="${TAIL:-(no output)}"; bounce "test red"; fi
+    else TEST_RESULT="red (\`$TBC\`)"; TAIL="$(tail -n 30 "$OUT.test")"; TAIL="${TAIL:-(no output)}"; bounce_keep "test red"; fi
     # the test passed on the tree it ran on; if it rewrote tracked files, that is not the commit we would push
     if ! git -C "$WT" diff --quiet HEAD --; then
       TEST_RESULT="green but it changed tracked files (\`$TBC\`)"
       TAIL="$(git -C "$WT" diff --name-only HEAD -- | head -n 20)"
-      bounce "Test before commit changed tracked files; the pushed commit would differ from the tested tree"
+      bounce_keep "Test before commit changed tracked files; the pushed commit would differ from the tested tree"
     fi
   fi
 fi
@@ -536,58 +628,32 @@ if [ "$BLOCKED" = 0 ]; then
     PROOF_CMD="$(printf '%s' "$PROOF_CMD" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^`\(.*\)`$/\1/' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     if [ "$PROOF_FILE" = "$PROOF" ] || [ -z "$PROOF_CMD" ] || ! [[ "$PROOF_FILE" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$PROOF_FILE" == *..* ]]; then
       PROOF_RESULT="unreadable"
-      bounce "proof: the plan's Proof line is not '<test file> — <command>'"
+      bounce_keep "proof: the plan's Proof line is not '<test file> — <command>'"
     fi
     # against the default branch, so a fix order on a branch that already holds the test file passes
     if ! git -C "$WT" diff --no-renames --name-only --diff-filter=AM "origin/$DEF...HEAD" | grep -qxF -- "$PROOF_FILE"; then
       PROOF_RESULT="$PROOF_FILE not in the diff"
-      bounce "proof: $PROOF_FILE not in the diff"
+      bounce_keep "proof: $PROOF_FILE not in the diff"
     fi
     grc=0; gate "$PROOF_CMD" "$OUT.proof" || grc=$?
     if [ "$grc" = 2 ]; then
       PROOF_RESULT="stopped at the time limit ($PROOF_FILE)"; TAIL="$(tail -n 30 "$OUT.proof")"
-      bounce "time limit ($(dur "$RUN_LIMIT_SEC")) during Proof"
+      bounce_keep "time limit ($(dur "$RUN_LIMIT_SEC")) during Proof"
     fi
     if [ "$grc" != 0 ]; then
-      PROOF_RESULT="red ($PROOF_FILE)"; TAIL="$(tail -n 30 "$OUT.proof")"; TAIL="${TAIL:-(no output)}"; bounce "proof red"
+      PROOF_RESULT="red ($PROOF_FILE)"; TAIL="$(tail -n 30 "$OUT.proof")"; TAIL="${TAIL:-(no output)}"; bounce_keep "proof red"
     fi
     PROOF_RESULT="green ($PROOF_FILE)"
     if ! git -C "$WT" diff --quiet HEAD --; then
       PROOF_RESULT="green but it changed tracked files ($PROOF_FILE)"
       TAIL="$(git -C "$WT" diff --name-only HEAD -- | head -n 20)"
-      bounce "Proof changed tracked files; the pushed commit would differ from the tested tree"
+      bounce_keep "Proof changed tracked files; the pushed commit would differ from the tested tree"
     fi
   fi
 fi
 
-# ---- push guard: the token, or a wall file the plan does not list, never leaves the host
-PUSH_BASE="origin/$DEF"; [ "$REMOTE_HAS_BRANCH" = 1 ] && PUSH_BASE="origin/$BRANCH"
-DIFF="$WORK_DIR/wt/$RUN_ID.diff"
-# --text: binary files are scanned as bytes too, not shown as "Binary files differ"
-git -C "$WT" log -p --text --no-ext-diff --no-textconv "$PUSH_BASE..HEAD" > "$DIFF"
-if grep -aqF -f <(printf '%s\n' "$TOKEN") "$DIFF" || grep -aqE 'github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}' "$DIFF"; then
-  bounce "guard: the diff contains a GitHub token"
-fi
-ALLOWED=""
-if [ -n "$PLAN" ]; then
-  ALLOWED="$(git -C "$CLONE" show "origin/$DEF:$PLAN" 2>/dev/null \
-    | awk '/^## Files/ {on=1; next} /^## / {on=0} on' | grep -o '`[^`]*`' | tr -d '`' || true)"
-fi
-listed() { # listed PATH: the plan's Files names it, or a folder above it
-  local a
-  while IFS= read -r a; do
-    [ -n "$a" ] || continue
-    a="${a%/\*\*}"; a="${a%/}"
-    [ "$1" = "$a" ] || [ "${1#"$a"/}" != "$1" ] && return 0
-  done <<< "$ALLOWED"
-  return 1
-}
-while IFS= read -r -d '' p; do
-  case "$p" in
-    .github/*|.claude/settings.json|.claude/settings.local.json|.claude/skills/agent-team|.claude/skills/agent-team/*|.codex/*|.gitmodules)
-      listed "$p" || bounce "guard: $p is a wall file the plan's Files do not list" ;;
-  esac
-done < <(git -C "$WT" diff -z --no-renames --name-only "$PUSH_BASE...HEAD")
+# ---- push guard (guard_ok, defined after the commit): a failed guard is a plain bounce, never a push
+guard_ok || bounce "$GUARD_REASON"
 
 # ---- the fallback may have taken over while Codex ran
 has_label "$REPO" "$ISSUE" || bounce "label removed while running (the Builder took over)"

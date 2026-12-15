@@ -85,6 +85,7 @@ set -u
 last=""; prev=""
 for a in "$@"; do [ "$prev" = -o ] && last="$a"; prev="$a"; done
 echo "$*" > "$ST/codex_args"
+echo codex >> "$ST/order"
 env > "$ST/codex_env"
 cat > "$ST/prompt"
 sess="$HOME/.codex/sessions/s-$$.jsonl"
@@ -101,6 +102,7 @@ case "$mode" in
   token)    echo "t=$FAKE_TOKEN" > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
   github)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/x.yml; printf 'Hinder: inga\n' > "$last" ;;
   listed)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/ci.yml; printf 'Hinder: inga\n' > "$last" ;;
+  redtoken) echo "t=$FAKE_TOKEN" > other.txt; printf 'Hinder: inga\n' > "$last" ;;
   red)      echo bye > other.txt; printf 'Hinder: inga\n' > "$last" ;;
   stall)    sleep 30 ;;
   slow)     n=0; while [ ! -f "$ST/release" ] && [ "$n" -lt 40 ]; do echo x >> "$sess"; sleep 1; n=$((n+1)); done
@@ -235,7 +237,7 @@ reset netnosemi; tick
 check "network + real item without a semicolon: still blocked" 'last_comment | head -1 | grep -qx "codex-cli: blocked"'
 reset netregistry; tick
 check "a real blocker that only mentions registry: still blocked" 'last_comment | head -1 | grep -qx "codex-cli: blocked"'
-check "prompt tells Codex not to run npm ci or the tests" 'grep -q "Do not run npm ci" $ST/prompt && grep -q "Test before commit" $ST/prompt'
+check "prompt: dependencies are installed, run the tests offline, still no npm ci or fetching" 'grep -q "dependencies are already installed" $ST/prompt && grep -q "Run the repo.s tests" $ST/prompt && grep -q "Do not run npm ci, npm install or anything else that fetches" $ST/prompt && ! grep -q "do not run the repo.s tests" $ST/prompt'
 
 # 7 the token in the diff → guard, no push
 reset token; tick
@@ -272,14 +274,14 @@ sed -i.bak 's/^ENABLED=0/ENABLED=1/' "$CONF"
 # 12 Test before commit red → bounced with the tail, no push
 reset red; tick
 check "test red: bounced with the last lines" 'last_comment | grep -q "^Reason: test red" && last_comment | grep -q "<summary>Last 30 lines</summary>"'
-check "test red: nothing pushed" '! remote_has feat/001-x'
+check "test red: branch kept on GitHub" 'remote_has feat/001-x'
 
 # 12b Test before commit rewrites a tracked file → bounced, the untested commit is not pushed
 reset ok; rm -rf "$T/fmt"; git clone -q "$REMOTE/o/r.git" "$T/fmt"
 printf -- '- **Test before commit:** `test -f hello.txt && echo formatted > hello.txt`\n' > "$T/fmt/AGENTS.md"
 git -C "$T/fmt" -c user.name=t -c user.email=t@t commit -qam "fmt gate" && git -C "$T/fmt" push -q origin main
 tick
-check "test rewrites files: bounced, nothing pushed" 'last_comment | grep -q "^Reason: Test before commit changed tracked files" && last_comment | grep -q "hello.txt" && ! remote_has feat/001-x'
+check "test rewrites files: bounced, branch kept on GitHub" 'last_comment | grep -q "^Reason: Test before commit changed tracked files" && last_comment | grep -q "hello.txt" && remote_has feat/001-x'
 
 # 13 Codex changing AGENTS.md cannot change the command the poller runs
 reset agents; tick
@@ -331,7 +333,7 @@ reset ok; printf -- '- **Test before commit:** `sleep 30`\n' > "$SEED/AGENTS.md"
 git -C "$SEED" -c user.name=t -c user.email=t@t commit -qam hang; git -C "$SEED" push -q -f "$REMOTE/o/r.git" main
 sed -i.bak 's/^RUN_LIMIT_SEC=60/RUN_LIMIT_SEC=4/' "$CONF"; s0=$(date +%s); tick; s1=$(date +%s)
 sed -i.bak 's/^RUN_LIMIT_SEC=4/RUN_LIMIT_SEC=60/' "$CONF"; git -C "$SEED" reset -q --hard HEAD~1
-check "hanging test: bounced at the time limit, quickly, no push" 'last_comment | grep -q "^Reason: time limit .* during Test before commit" && [ $((s1 - s0)) -lt 20 ] && ! remote_has feat/001-x && ! pgrep -f "sleep 30" >/dev/null'
+check "hanging test: bounced at the time limit, quickly, branch kept on GitHub" 'last_comment | grep -q "^Reason: time limit .* during Test before commit" && [ $((s1 - s0)) -lt 20 ] && remote_has feat/001-x && ! pgrep -f "sleep 30" >/dev/null'
 
 # 13b10 a token in Codex's answer never reaches a comment or the PR body
 reset hindertok; tick
@@ -390,9 +392,9 @@ plan_proof() { # plan_proof TEXT...: main's plan gets a `## Work order` holding 
 }
 GREEN='Proof: tests/hello.test.sh — sh tests/hello.test.sh && test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" && touch '"$ST/PROOF_RAN"
 reset ok; plan_proof "$GREEN"; tick
-check "Proof file missing from the diff: bounced, command not run, nothing pushed" 'last_comment | grep -qx "Reason: proof: tests/hello.test.sh not in the diff" && last_comment | grep -qx "Proof: tests/hello.test.sh not in the diff" && ! remote_has feat/001-x && [ ! -e $ST/PROOF_RAN ]'
+check "Proof file missing from the diff: bounced, command not run, branch kept on GitHub" 'last_comment | grep -qx "Reason: proof: tests/hello.test.sh not in the diff" && last_comment | grep -qx "Proof: tests/hello.test.sh not in the diff" && remote_has feat/001-x && [ ! -e $ST/PROOF_RAN ]'
 reset proof; plan_proof 'Proof: `tests/hello.test.sh` — `echo proof-says-no; false`'; tick
-check "Proof command red: bounced with the last lines, nothing pushed" 'last_comment | grep -qx "Reason: proof red" && last_comment | grep -qx "Proof: red (tests/hello.test.sh)" && last_comment | grep -qx "proof-says-no" && ! remote_has feat/001-x'
+check "Proof command red: bounced with the last lines, branch kept on GitHub" 'last_comment | grep -qx "Reason: proof red" && last_comment | grep -qx "Proof: red (tests/hello.test.sh)" && last_comment | grep -qx "proof-says-no" && remote_has feat/001-x'
 reset proof; plan_proof "$GREEN"; GH_TOKEN=t1 GITHUB_TOKEN=t2 tick
 check "Proof green: done, named in the outcome, test file pushed" 'last_comment | head -1 | grep -qx "codex-cli: done" && last_comment | grep -qx "Proof: green (tests/hello.test.sh)" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:tests/hello.test.sh | grep -q hello.txt'
 check "Proof ran, after Test before commit, without a token" 'last_comment | grep -qF "Test before commit: green" && [ -e $ST/PROOF_RAN ]'
@@ -419,25 +421,25 @@ check "Proof only in the order comment: not set, never run" 'last_comment | grep
 reset planedit; plan_proof "$GREEN"; tick
 check "Codex rewriting the plan's Proof cannot change the command" '[ ! -e $ST/PWNED3 ] && [ -e $ST/PROOF_RAN ] && last_comment | grep -qx "Proof: green (tests/hello.test.sh)"'
 reset proof; plan_proof 'Proof: tests/hello.test.sh'; tick
-check "Proof line without a command: bounced, nothing pushed" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && ! remote_has feat/001-x'
+check "Proof line without a command: bounced, branch kept on GitHub" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && remote_has feat/001-x'
 reset proof; plan_proof 'Proof:'; tick
-check "empty Proof line: bounced, not read as no Proof" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && ! remote_has feat/001-x'
+check "empty Proof line: bounced, not read as no Proof" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && remote_has feat/001-x'
 reset proof; plan_proof 'Proof:   ' "$GREEN"; tick
-check "empty first Proof line with a second one below: bounced, the second never run" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && [ ! -e $ST/PROOF_RAN ] && ! remote_has feat/001-x'
+check "empty first Proof line with a second one below: bounced, the second never run" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && [ ! -e $ST/PROOF_RAN ] && remote_has feat/001-x'
 reset proof; plan_proof 'Proof: tests/hello.test.sh — `   `'; tick
-check "Proof command that is only blanks inside backticks: bounced" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && ! remote_has feat/001-x'
+check "Proof command that is only blanks inside backticks: bounced" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && remote_has feat/001-x'
 reset proof; plan_proof 'Must not: x' '```' '' '# Appendix' "Proof: tests/hello.test.sh — touch $ST/PWNED7" '```'; tick
 check "a Proof line under a level-one heading after the Work order is never run" '[ ! -e $ST/PWNED7 ] && last_comment | grep -qx "Proof: not set"'
 reset proof; plan_proof 'Proof: ../../etc/passwd — true'; tick
-check "Proof file that is not a plain repo path: bounced" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && ! remote_has feat/001-x'
+check "Proof file that is not a plain repo path: bounced" 'last_comment | grep -q "^Reason: proof: the plan.s Proof line is not" && remote_has feat/001-x'
 reset proof; plan_proof 'Proof: tests/hello.test.sh — echo changed > hello.txt'; tick
-check "Proof rewrites a tracked file: bounced, nothing pushed" 'last_comment | grep -q "^Reason: Proof changed tracked files" && ! remote_has feat/001-x'
+check "Proof rewrites a tracked file: bounced, branch kept on GitHub" 'last_comment | grep -q "^Reason: Proof changed tracked files" && remote_has feat/001-x'
 reset hinder; plan_proof "$GREEN"; tick
 check "blocked run: Proof not run" 'last_comment | head -1 | grep -qx "codex-cli: blocked" && last_comment | grep -qx "Proof: not run" && [ ! -e $ST/PROOF_RAN ]'
 reset proof; plan_proof 'Proof: tests/hello.test.sh — sleep 30'
 sed -i.bak 's/^RUN_LIMIT_SEC=60/RUN_LIMIT_SEC=4/' "$CONF"; s0=$(date +%s); tick; s1=$(date +%s)
 sed -i.bak 's/^RUN_LIMIT_SEC=4/RUN_LIMIT_SEC=60/' "$CONF"
-check "hanging Proof: bounced at the time limit, quickly, no push" 'last_comment | grep -q "^Reason: time limit .* during Proof" && [ $((s1 - s0)) -lt 20 ] && ! remote_has feat/001-x && ! pgrep -f "sleep 30" >/dev/null'
+check "hanging Proof: bounced at the time limit, quickly, branch kept on GitHub" 'last_comment | grep -q "^Reason: time limit .* during Proof" && [ $((s1 - s0)) -lt 20 ] && remote_has feat/001-x && ! pgrep -f "sleep 30" >/dev/null'
 
 # 14 dry run posts nothing
 reset ok; tick --dry-run
@@ -628,6 +630,44 @@ kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 # the installer: one launchd job per slot, MAX_RUNS and MIN_FREE_GB with defaults in the config it writes
 check "installer: the example config has MAX_RUNS=2 and MIN_FREE_GB=10" 'grep -qx "MAX_RUNS=2" "$SKILL/assets/codex-cli/codex-cli.env.example" && grep -qx "MIN_FREE_GB=10" "$SKILL/assets/codex-cli/codex-cli.env.example"'
 check "installer dry-run: says there is one job per slot and the second job's label" 'grep -q "se.agent-team.codex-cli.2" $T/inst && grep -qi "MAX_RUNS" $T/inst'
+
+# AQ: dependencies are installed before Codex starts; a bounce after Codex's commit keeps the branch
+cat > "$T/bin/npm" <<'N'
+#!/usr/bin/env bash
+echo "npm $*" >> "$ST/order"
+N
+chmod +x "$T/bin/npm"
+seed_line() { printf -- '%s\n' "$1" >> "$SEED/AGENTS.md"; git -C "$SEED" -c user.name=t -c user.email=t@t commit -qam "seed: $1"; }
+seed_undo() { git -C "$SEED" reset -q --hard HEAD~1; }
+export ST
+reset ok; seed_line '- **Install:** `echo install >> "$ST/order"`'; git -C "$SEED" push -q -f "$REMOTE/o/r.git" main; tick
+check "install: runs before Codex, then Codex, then done" '[ "$(cat $ST/order)" = "$(printf "install\ncodex")" ] && last_comment | head -1 | grep -qx "codex-cli: done"'
+seed_undo
+reset ok; printf '{}' > "$SEED/package-lock.json"; git -C "$SEED" add -A; git -C "$SEED" -c user.name=t -c user.email=t@t commit -qm lock; git -C "$SEED" push -q -f "$REMOTE/o/r.git" main; tick
+check "install: no Install line but a lockfile on main gives npm ci before Codex" '[ "$(cat $ST/order)" = "$(printf "npm ci\ncodex")" ]'
+seed_line '- **Install:** `echo custom >> "$ST/order"`'; git -C "$SEED" push -q -f "$REMOTE/o/r.git" main; reset ok; tick
+check "install: an Install line overrides npm ci" '[ "$(cat $ST/order)" = "$(printf "custom\ncodex")" ]'
+seed_undo; seed_undo
+reset ok; tick
+check "install: no lockfile and no line gives no install" '[ "$(cat $ST/order)" = "codex" ]'
+seed_line '- **Install:** `echo bad >&2; exit 1`'; git -C "$SEED" push -q -f "$REMOTE/o/r.git" main; reset ok; tick
+check "install red: bounced as install failed, Codex never called, nothing pushed" 'last_comment | grep -q "^Reason: install failed" && [ ! -e $ST/codex_args ] && ! remote_has feat/001-x && last_comment | grep -q "bad"'
+seed_undo
+reset red; tick
+check "test red bounce: the branch is pushed and the outcome names it" 'remote_has feat/001-x && last_comment | grep -qx "Reason: test red" && last_comment | grep -q "^Branch: feat/001-x pushed, head [0-9a-f]\{40\}"'
+reset redtoken; tick
+check "test red with a token in the diff: the guard stops the push, reason stays test red" '! remote_has feat/001-x && last_comment | grep -qx "Reason: test red" && ! last_comment | grep -q "^Branch:" && [ ! -e $T/work/kept ]'
+reset red; printf '#!/bin/sh\nexit 1\n' > "$REMOTE/o/r.git/hooks/pre-receive"; chmod +x "$REMOTE/o/r.git/hooks/pre-receive"; tick
+rm -f "$REMOTE/o/r.git/hooks/pre-receive"
+check "test red, push refused: the work is kept as a patch and the outcome says where" '! remote_has feat/001-x && last_comment | grep -q "^Reason: test red; push failed, work kept at $T/work/kept/.*\.patch" && ls $T/work/kept/*.patch >/dev/null && grep -q "other.txt" $T/work/kept/*.patch && ! last_comment | grep -q "^Branch:"'
+
+# AQ review P1: the install only ever sees the default branch's tree; a fix order installs in a snapshot of main
+seed_line '- **Install:** `pwd >> "$ST/instdir"; mkdir -p node_modules; echo m > node_modules/m`'; reset ok; tick
+check "install in a build run: in the run's own worktree, node_modules never committed" 'tail -1 $ST/instdir | grep -q "/wt/[^/]*$" && ! tail -1 $ST/instdir | grep -q "\.inst$" && ! git --git-dir="$REMOTE/o/r.git" show feat/001-x:node_modules/m >/dev/null 2>&1 && remote_has feat/001-x'
+jq --arg b "$FIX" '. + [{id: 5000, user: {login: "conwad-lab"}, body: $b}]' "$ST/comments_5.json" > "$T/c.json" && mv "$T/c.json" "$ST/comments_5.json"
+echo fixonly > "$ST/mode"; : > "$ST/instdir"; tick
+check "install in a fix run: in a throwaway snapshot of main, then moved over and removed" 'tail -1 $ST/instdir | grep -q "\.inst$" && last_comment | head -1 | grep -qx "codex-cli: done" && ! git --git-dir="$REMOTE/o/r.git" show feat/001-x:node_modules/m >/dev/null 2>&1 && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ]'
+seed_undo
 
 echo
 [ "$fail" = 0 ] && echo "all $n passed" || echo "FAILED"
