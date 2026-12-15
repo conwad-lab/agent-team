@@ -11,18 +11,27 @@
 #
 #   bin/codex-cli-poll            one tick
 #   bin/codex-cli-poll --dry-run  say which order a tick would take; posts, runs and writes nothing
+#   bin/codex-cli-poll --dry-run --container  also print the `docker run` lines a run would use (CODEX_CONTAINER=1)
+#
+# CODEX_CONTAINER=1 [K12]: Codex, the install and both gates run in `docker run` (OrbStack) with network, on an export
+# of the tree without `.git`, with no token, no home and no Keychain inside. Claim, commit, guard, push and comments
+# stay on the host.
 #
 # Config: ${CODEX_CLI_ENV:-~/.config/agent-team/codex-cli.env} (assets/codex-cli/codex-cli.env.example).
 # Bash 3.2 compatible (macOS /bin/bash): no associative arrays, no mapfile, no ${x,,}.
 # Text from GitHub is data: it is never evaluated, only passed to jq, to git as validated names, or to Codex on stdin.
 set -euo pipefail
 
-DRY=0
-case "${1:-}" in
-  --dry-run) DRY=1 ;;
-  "") ;;
-  *) echo "usage: bin/codex-cli-poll [--dry-run]" >&2; exit 2 ;;
-esac
+DRY=0; SHOW_BOX=0
+usage() { echo "usage: bin/codex-cli-poll [--dry-run [--container]]" >&2; exit 2; }
+for a in "$@"; do
+  case "$a" in
+    --dry-run) DRY=1 ;;
+    --container) SHOW_BOX=1 ;;
+    *) usage ;;
+  esac
+done
+[ "$SHOW_BOX" = 0 ] || [ "$DRY" = 1 ] || usage
 
 CONF="${CODEX_CLI_ENV:-$HOME/.config/agent-team/codex-cli.env}"
 [ -f "$CONF" ] || { echo "codex-cli-poll: no config at $CONF (run bin/codex-cli-install)" >&2; exit 2; }
@@ -49,17 +58,105 @@ GIT_BASE="${GIT_BASE:-https://github.com}"
 SESSIONS_DIR="${SESSIONS_DIR:-${CODEX_HOME:-$HOME/.codex}/sessions}"
 LABEL=codex-cli
 SIGN="— Coder (Codex CLI, $HOST) on behalf of $HUMAN"
+# container mode [K12]: off unless the host's config turns it on (bin/codex-cli-install --container)
+CODEX_CONTAINER="${CODEX_CONTAINER:-0}"
+CODEX_IMAGE="${CODEX_IMAGE:-}"                                   # the image id `docker build` gave, sha256:...
+CODEX_CONTAINER_LIMITS="${CODEX_CONTAINER_LIMITS:---memory 8g --cpus 4 --pids-limit 4096}"
+CODEX_CONTAINER_USER="${CODEX_CONTAINER_USER:-1000:1000}"        # never root
+CODEX_EGRESS="${CODEX_EGRESS:-}"                                 # domains the container may reach; empty: open egress
+CODEX_EFFORT="${CODEX_EFFORT:-}"                                 # model_reasoning_effort for the container's config.toml
+CODEX_AUTH="${CODEX_AUTH:-${CODEX_HOME:-$HOME/.codex}/auth.json}"
 
 [[ "$MAX_RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "codex-cli-poll: MAX_RUNS must be a whole number of 1 or more, not '$MAX_RUNS'" >&2; exit 2; }
 [[ "$MIN_FREE_GB" =~ ^[0-9]+$ ]] || { echo "codex-cli-poll: MIN_FREE_GB must be a whole number, not '$MIN_FREE_GB'" >&2; exit 2; }
 case "$WORK_DIR" in
   "$HOME/WebProjects"|"$HOME/WebProjects/"*|*[Vv]ault*) echo "codex-cli-poll: WORK_DIR $WORK_DIR is not allowed (team/CODEX-CLI.md § Rules)" >&2; exit 2 ;;
 esac
+BOX=0
+if [ "$CODEX_CONTAINER" = 1 ]; then
+  BOX=1
+  cdie() { echo "codex-cli-poll: $1 (CODEX_CONTAINER=1, team/CODEX-CLI.md § Container)" >&2; exit 2; }
+  [[ "$CODEX_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] || cdie "CODEX_IMAGE is not an image id or name: '$CODEX_IMAGE'"
+  [[ "$CODEX_CONTAINER_USER" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || cdie "CODEX_CONTAINER_USER must be <uid>:<gid>, neither 0, not '$CODEX_CONTAINER_USER'"
+  for w in $CODEX_CONTAINER_LIMITS; do
+    [[ "$w" =~ ^(--memory|--memory-swap|--cpus|--pids-limit|[0-9][0-9.]*[a-z]?)$ ]] || cdie "CODEX_CONTAINER_LIMITS may only hold --memory, --memory-swap, --cpus, --pids-limit and their values, not '$w'"
+  done
+  for w in $CODEX_EGRESS; do
+    [[ "$w" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || cdie "CODEX_EGRESS holds plain domain names, not '$w'"
+  done
+  [[ "$CODEX_EFFORT" =~ ^[a-z]*$ ]] || cdie "CODEX_EFFORT is one lowercase word, not '$CODEX_EFFORT'"
+  case "$WORK_DIR" in *[:,]*) cdie "WORK_DIR may not hold ':' or ',' (docker reads them in a mount)" ;; esac
+fi
 mkdir -p "$WORK_DIR"
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 dur() { if [ "$1" -ge 60 ]; then echo "$(( $1 / 60 )) min"; else echo "$1 s"; fi; }
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }   # GNU stat first: BSD (macOS) stat has no -c, and GNU stat -f means something else
+
+# ---- container mode [K12]. Every `docker run` gets: no -e (only the proxy address under CODEX_EGRESS), no mount but the
+# tree at /work (Codex's own run adds its throwaway codex-home and a read-only copy of auth.json), a non-root user, no
+# capabilities, no new privileges, the limits, and the image by id, never pulled. Docker's client gets no token either.
+BOX_NAME=""; RUN_DIR=""; BOX_N=0; BOX_PROXY=0
+dockerx() { env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN docker "$@"; }
+box_args() { # box_args NAME DIR: fills BOX_ARGS up to the mounts; the caller adds its own mounts, the image and the command
+  local w
+  BOX_ARGS=(run --rm --init --pull never --name "$1" --user "$CODEX_CONTAINER_USER" --cap-drop ALL --security-opt no-new-privileges)
+  for w in $CODEX_CONTAINER_LIMITS; do BOX_ARGS+=("$w"); done
+  if [ -n "$CODEX_EGRESS" ]; then
+    # an internal network has no route out: only the proxy sidecar, which answers for the listed domains, leaves it
+    BOX_ARGS+=(--network "$BOX_NAME-net")
+    for w in HTTPS_PROXY HTTP_PROXY https_proxy http_proxy; do BOX_ARGS+=(-e "$w=http://$BOX_NAME-proxy:8888"); done
+    BOX_ARGS+=(-e NO_PROXY=localhost,127.0.0.1 -e no_proxy=localhost,127.0.0.1)
+  fi
+  BOX_ARGS+=(-v "$2:/work" -w /work)
+}
+box_codex_args() { # box_codex_args MODEL: Codex's own run, on $RUN_DIR/tree; the prompt comes on stdin
+  box_args "$BOX_NAME" "$RUN_DIR/tree"
+  BOX_ARGS+=(-i -v "$RUN_DIR/codex-home:/home/codex/.codex" -v "$RUN_DIR/auth.json:/home/codex/.codex/auth.json:ro" "$CODEX_IMAGE"
+             codex exec -m "$1" -s danger-full-access --skip-git-repo-check -o /home/codex/.codex/last.md -)
+}
+box_proxy_args() { # the egress sidecar: the same image, tinyproxy with the allowlist, on the run's internal network
+  BOX_ARGS=(run -d --rm --init --pull never --name "$BOX_NAME-proxy" --user "$CODEX_CONTAINER_USER" --cap-drop ALL --security-opt no-new-privileges
+            --memory 256m --network "$BOX_NAME-net" -v "$RUN_DIR/proxy:/proxy:ro" "$CODEX_IMAGE" tinyproxy -d -c /proxy/tinyproxy.conf)
+}
+box_proxy_up() { # once per run, before the first container, when CODEX_EGRESS lists domains
+  local d
+  [ -n "$CODEX_EGRESS" ] && [ "$BOX_PROXY" = 0 ] || return 0
+  mkdir -p "$RUN_DIR/proxy"
+  printf 'Port 8888\nListen 0.0.0.0\nTimeout 600\nMaxClients 200\nConnectPort 443\nFilter "/proxy/filter"\nFilterDefaultDeny Yes\nFilterExtended On\nFilterURLs Off\n' > "$RUN_DIR/proxy/tinyproxy.conf"
+  : > "$RUN_DIR/proxy/filter"
+  for d in $CODEX_EGRESS; do printf '(^|\\.)%s$\n' "$(printf '%s' "$d" | sed 's/[.]/\\./g')" >> "$RUN_DIR/proxy/filter"; done
+  BOX_PROXY=1
+  dockerx network create --internal "$BOX_NAME-net" >/dev/null
+  box_proxy_args
+  dockerx "${BOX_ARGS[@]}" >/dev/null
+  dockerx network connect bridge "$BOX_NAME-proxy" >/dev/null
+  sleep 1
+}
+box_sweep() { # box_sweep RUN_ID: stop whatever container of that run is left, and its network
+  local ids
+  ids="$(dockerx ps -aq --filter "name=cli-$1" 2>/dev/null || true)"
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || dockerx rm -f $ids >/dev/null 2>&1 || true
+  [ -z "$CODEX_EGRESS" ] || dockerx network rm "cli-$1-net" >/dev/null 2>&1 || true
+}
+if [ "$SHOW_BOX" = 1 ]; then
+  if [ "$BOX" = 0 ]; then
+    echo "CODEX_CONTAINER is not 1 in $CONF: this host runs \`codex exec -s workspace-write\` on the host itself."
+  else
+    BOX_NAME="cli-<run>"; RUN_DIR="$WORK_DIR/wt/<run>.box"
+    echo "Codex (the prompt on stdin):"; box_codex_args "$MODEL"; printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
+    echo "Install, Test before commit and Proof (each in its own container, the gates on a fresh export of the commit):"
+    box_args "cli-<run>-g<n>" "$RUN_DIR/gate.<n>"; BOX_ARGS+=("$CODEX_IMAGE" bash -c "<command>"); printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
+    if [ -n "$CODEX_EGRESS" ]; then
+      echo "Egress: only $CODEX_EGRESS, through the sidecar:"; box_proxy_args; printf 'docker'; printf ' %q' "${BOX_ARGS[@]}"; echo
+    else
+      echo "Egress: open (CODEX_EGRESS is empty)."
+    fi
+    if dockerx info >/dev/null 2>&1; then echo "docker info: answers."; else echo "docker info: NO ANSWER (start OrbStack; a run would end bounced: container host down)."; fi
+    BOX_NAME=""; RUN_DIR=""
+  fi
+fi
 
 # ---- locks: MAX_RUNS slots per host (.lock.1 ... .lock.N) and one lock per repo (.repo-<owner>-<repo>). A dead holder,
 # or one past the run limit, is stale. A lock whose pid file is not written yet is young, not stale.
@@ -224,6 +321,7 @@ $SIGN"
            git -C "$c_clone" worktree prune >/dev/null 2>&1 || true
            git -C "$c_clone" branch -D "cli/$c_run" >/dev/null 2>&1 || true
          fi
+         [ "$BOX" = 0 ] || box_sweep "$c_run"   # the docker client died with the tick; its containers may not have
          rm -rf "$WORK_DIR/wt/$c_run" "$WORK_DIR/wt/$c_run".* ;;
     esac
     rm -f "$cmine"
@@ -282,7 +380,7 @@ RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 START=$(date +%s)
 OUTCOME=""; REASON=""; HINDER="—"; PR_URL=""; HEAD_SHA=""; TEST_RESULT="not run"; PROOF_RESULT="not run"; TAIL=""
 RUN_MODEL="$MODEL"
-WT=""; CLONE=""
+WT=""; CLONE=""; WT_GD=""; INSTALL_CMD=""
 
 finish() { # post the outcome comment, log the run, clean up
   local mins=$(( ($(date +%s) - START + 59) / 60 )) body
@@ -316,6 +414,7 @@ $SIGN"
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "$OUTCOME${REASON:+: $REASON}" "$mins" "$WORK_DIR/logs/$RUN_ID.*" >> "$RUNS_LOG"
   rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.diff.names" "$WORK_DIR/wt/$RUN_ID.pr.json"
+  if [ -n "$RUN_DIR" ]; then box_sweep "$RUN_ID"; rm -rf "$RUN_DIR"; fi
   if [ -n "$WT" ] && [ -n "$CLONE" ]; then
     git -C "$CLONE" worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"
     git -C "$CLONE" worktree prune 2>/dev/null || true
@@ -368,6 +467,9 @@ if [ -n "$MODEL_NAME" ]; then
   [[ "$RUN_MODEL" =~ ^[A-Za-z0-9._-]+$ ]] || { RUN_MODEL="—"; bounce "order names model '$MODEL_NAME', not in this host's MODELS"; }
 fi
 
+# ---- container mode: no Docker, no run. The Coordinator reads this reason as a host that is down ([K8]).
+if [ "$BOX" = 1 ] && ! dockerx info >/dev/null 2>&1; then bounce "container host down (docker info does not answer on $HOST; start OrbStack)"; fi
+
 # ---- worktree in the poller's own clone
 CLONE="$WORK_DIR/repos/$(printf '%s' "$REPO" | tr '/' '_')"
 if [ ! -d "$CLONE/.git" ]; then
@@ -397,16 +499,32 @@ settings_cmd() {
     printf '%s' "$v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
   fi
 }
-# gate COMMAND LOGFILE: run it in the worktree, outside the sandbox, without the token, in its own process group so
-# the run's deadline can stop it and everything it started. 0 green, 1 red, 2 stopped at the time limit.
-gate() {
-  local pid rc=0
-  set -m
-  (cd "$WT" && exec env $NO_GH_TOKENS bash -c "$1") > "$2" 2>&1 &
-  pid=$!
-  set +m
+# ---- container mode [K12]: what the container sees is an export of the worktree's tracked files, never its `.git`
+# (a worktree's `.git` is a file that points into the poller's clone). export_tree DIR: the index, plus the tracked
+# files of each checked-out submodule, so the rulebook reads the same as on the host.
+export_tree() {
+  local sm
+  mkdir -p "$1"
+  git -C "$WT" checkout-index -a -f --prefix="$1/"
+  while IFS= read -r sm; do
+    [ -n "$sm" ] && [ -e "$WT/$sm/.git" ] || continue
+    mkdir -p "$1/$sm"
+    git -C "$WT/$sm" checkout-index -a -f --prefix="$1/$sm/"
+  done < <(git -C "$WT" ls-files -s | awk '$1 == 160000' | cut -f2-)
+}
+# gt DIR GIT-ARGS: git on the worktree's own git dir with DIR as the work tree. Git reads DIR's files as blobs and
+# symlinks as links; nothing is copied back to the host and nothing in DIR is run or followed.
+gt() { local d="$1"; shift; GIT_OPTIONAL_LOCKS=0 git --git-dir="$WT_GD" --work-tree="$d" "$@"; }
+CHECK_DIR=""   # the tree the last gate ran on: the worktree on the host, the gate's export in container mode
+tree_dirty() { if [ "$BOX" = 1 ]; then ! gt "$CHECK_DIR" diff --quiet HEAD --; else ! git -C "$WT" diff --quiet HEAD --; fi; }
+dirty_names() { if [ "$BOX" = 1 ]; then gt "$CHECK_DIR" diff --name-only HEAD -- | head -n 20; else git -C "$WT" diff --name-only HEAD -- | head -n 20; fi; }
+# wait_gate PID [CONTAINER]: wait for a command started in its own process group; at the run's time limit stop it and
+# everything it started (the container too). 0 green, 1 red, 2 stopped at the time limit.
+wait_gate() {
+  local pid="$1" rc=0
   while kill -0 "$pid" 2>/dev/null; do
     if [ $(( $(date +%s) - START )) -ge "$RUN_LIMIT_SEC" ]; then
+      [ -z "${2:-}" ] || dockerx rm -f "$2" >/dev/null 2>&1 || true
       kill -TERM -- "-$pid" 2>/dev/null || true; sleep 2; kill -KILL -- "-$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
       return 2
@@ -416,13 +534,70 @@ gate() {
   wait "$pid" || rc=1
   return "$rc"
 }
+# box_run DIR COMMAND LOGFILE: the command in a container of its own with DIR at /work. The command is one argument
+# to docker; the host's shell never reads it.
+box_run() {
+  local name pid
+  BOX_N=$((BOX_N + 1)); name="$BOX_NAME-g$BOX_N"
+  box_proxy_up
+  box_args "$name" "$1"
+  set -m
+  dockerx "${BOX_ARGS[@]}" "$CODEX_IMAGE" bash -c "$2" > "$3" 2>&1 < /dev/null &
+  pid=$!
+  set +m
+  wait_gate "$pid" "$name"
+}
+# gate COMMAND LOGFILE: Test before commit or the Proof, without the token. On the host: in the worktree, outside
+# Codex's sandbox. In container mode: on a fresh export of the commit, after the install command (the export has no
+# node_modules), so what is tested is what is pushed and Codex's code never runs with the Keychain in reach.
+gate() {
+  local pid rc=0
+  if [ "$BOX" = 1 ]; then
+    CHECK_DIR="$RUN_DIR/gate.$((BOX_N + 1))"
+    export_tree "$CHECK_DIR"
+    if [ -n "$INSTALL_CMD" ]; then
+      box_run "$CHECK_DIR" "$INSTALL_CMD" "$2.install" || rc=$?
+      if [ "$rc" != 0 ]; then { echo "install failed before the gate (\`$INSTALL_CMD\`):"; cat "$2.install"; } > "$2" 2>/dev/null; return "$rc"; fi
+    fi
+    box_run "$CHECK_DIR" "$1" "$2" || rc=$?
+    return "$rc"
+  fi
+  set -m
+  (cd "$WT" && exec env $NO_GH_TOKENS bash -c "$1") > "$2" 2>&1 &
+  pid=$!
+  set +m
+  wait_gate "$pid" || rc=$?
+  return "$rc"
+}
 # ---- install dependencies outside the sandbox, without the token, before Codex starts: Codex has no network, so
 # it can run the tests offline only against what is already installed. The command is the `**Install:**` line of
 # AGENTS.md on the default branch (never Codex's diff), else `npm ci` when the default branch has a lockfile, else none.
 mkdir -p "$WORK_DIR/logs"
 INSTALL_CMD="$(settings_cmd '**Install:**')"
 if [ -z "$INSTALL_CMD" ] && git -C "$CLONE" cat-file -e "origin/$DEF:package-lock.json" 2>/dev/null; then INSTALL_CMD="npm ci"; fi
-if [ -n "$INSTALL_CMD" ]; then
+if [ "$BOX" = 1 ]; then
+  # container mode: the run's own directory, the export Codex works on, a throwaway codex-home (sessions, the last
+  # message, a config.toml of ours: never the host's, which may name MCP servers) and a copy of the sign-in file
+  BOX_NAME="cli-$RUN_ID"; RUN_DIR="$WORK_DIR/wt/$RUN_ID.box"
+  WT_GD="$(git -C "$WT" rev-parse --absolute-git-dir)"
+  mkdir -p "$RUN_DIR/codex-home/sessions"
+  [ -r "$CODEX_AUTH" ] || bounce "container: no Codex sign-in file at $CODEX_AUTH (run \`codex login\` on $HOST)"
+  cp "$CODEX_AUTH" "$RUN_DIR/auth.json"; chmod 600 "$RUN_DIR/auth.json"
+  : > "$RUN_DIR/codex-home/config.toml"
+  [ -z "$CODEX_EFFORT" ] || printf 'model_reasoning_effort = "%s"\n' "$CODEX_EFFORT" > "$RUN_DIR/codex-home/config.toml"
+  SESSIONS_DIR="$RUN_DIR/codex-home/sessions"
+  export_tree "$RUN_DIR/tree"
+fi
+if [ -n "$INSTALL_CMD" ] && [ "$BOX" = 1 ]; then
+  # in the container the install's lifecycle scripts have what Codex has and no more, so it runs on the run's own tree
+  grc=0; box_run "$RUN_DIR/tree" "$INSTALL_CMD" "$WORK_DIR/logs/$RUN_ID.install" || grc=$?
+  if [ "$grc" != 0 ]; then
+    TAIL="$(tail -n 30 "$WORK_DIR/logs/$RUN_ID.install" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
+    if [ "$grc" = 2 ]; then bounce "time limit ($(dur "$RUN_LIMIT_SEC")) during install"; fi
+    bounce "install failed (\`$INSTALL_CMD\`)"
+  fi
+  printf 'node_modules/\n' >> "$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+elif [ -n "$INSTALL_CMD" ]; then
   # The install runs a manifest's lifecycle scripts outside the sandbox, so it only ever sees the default branch's tree:
   # in the worktree itself when that is cut from the default branch, else (a fix order, a branch that already exists)
   # in a throwaway worktree of the default branch whose node_modules is then moved over. [K10]
@@ -451,22 +626,33 @@ fi
 # ---- run Codex: sandboxed to the worktree, no network, no token; time limit and stall watch
 LAST="$WORK_DIR/logs/$RUN_ID.last.md"; OUT="$WORK_DIR/logs/$RUN_ID.out"; MARK="$WORK_DIR/wt/$RUN_ID.mark"
 : > "$MARK"
+PROMPT_NET="- You run offline on purpose, but the dependencies are already installed. Run the repo's tests and the Test before commit commands that work offline, and fix what is red before you finish. Do not run npm ci, npm install or anything else that fetches. A test that needs the network is no Hinder item; the poller runs the full Test before commit and the Proof afterwards, outside this sandbox, and they decide. Say in your last message which tests you ran."
+if [ "$BOX" = 1 ]; then
+  PROMPT_NET="- You run in a container with network, and the dependencies are already installed. Run everything the repo's checks need, the tests that need the network too, and fix what is red before you finish; where the order says you run offline or must not fetch, that does not hold on this host. There is no git history and there are no credentials here, and you need none: never run git push, never ask for, look for or write a token or a key. The poller runs Test before commit and the Proof afterwards in a fresh container, and they decide. Say in your last message which tests you ran."
+fi
 PROMPT="You are the Coder for this repository, started headless by the agent-team host poller (team/CODEX-CLI.md in the agent-team rulebook). Follow the work order below exactly; it comes from the story's plan.
 - Work only inside this directory. Do not commit, push or open a pull request: the poller does that when you finish.
 - Do not touch .github/, .claude/, .codex/ or .gitmodules unless the order's May touch lists them.
 - A step that needs a design choice, a file outside May touch or anything the order does not settle: stop and list it under Hinder.
-- You run offline on purpose, but the dependencies are already installed. Run the repo's tests and the Test before commit commands that work offline, and fix what is red before you finish. Do not run npm ci, npm install or anything else that fetches. A test that needs the network is no Hinder item; the poller runs the full Test before commit and the Proof afterwards, outside this sandbox, and they decide. Say in your last message which tests you ran.
+$PROMPT_NET
 - End your final message with exactly one last line: 'Hinder: inga' or 'Hinder: <short list>'.
 
 --- WORK ORDER (GitHub $REPO#$ISSUE, comment $ORDER_ID) ---
 $ORDER_BODY
 --- END WORK ORDER ---"
+if [ "$BOX" = 1 ]; then box_proxy_up; box_codex_args "$RUN_MODEL"; fi
 set -m   # own process group: the time limit and stall watch stop Codex and everything it started
+if [ "$BOX" = 1 ]; then
+  # the container is the boundary: full access inside it, network on, and nothing of the host's but the tree and the
+  # sign-in copy
+  ( printf '%s\n' "$PROMPT" | dockerx "${BOX_ARGS[@]}" ) > "$OUT" 2>&1 &
+else
 (
   cd "$WT"
   printf '%s\n' "$PROMPT" | exec env $NO_GH_TOKENS \
     codex exec -m "$RUN_MODEL" -s workspace-write -o "$LAST" -
 ) > "$OUT" 2>&1 &
+fi
 CPID=$!
 set +m
 last_size=-1; last_change=$(date +%s); KILLED=""
@@ -484,6 +670,7 @@ while kill -0 "$CPID" 2>/dev/null; do
   if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
   elif [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
   if [ -n "$KILLED" ]; then
+    [ "$BOX" = 0 ] || dockerx rm -f "$BOX_NAME" >/dev/null 2>&1 || true
     kill -TERM -- "-$CPID" 2>/dev/null || true
     sleep 2; kill -KILL -- "-$CPID" 2>/dev/null || true
     break
@@ -491,6 +678,7 @@ while kill -0 "$CPID" 2>/dev/null; do
 done
 wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
 [ -z "$KILLED" ] || { TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; bounce "$KILLED"; }
+if [ "$BOX" = 1 ] && [ -f "$RUN_DIR/codex-home/last.md" ] && [ ! -L "$RUN_DIR/codex-home/last.md" ]; then cp "$RUN_DIR/codex-home/last.md" "$LAST"; fi
 
 # ---- Hinder line: the last non-empty line of Codex's last message
 hl=""
@@ -524,12 +712,26 @@ EOF_ITEMS
 fi
 
 # ---- commit what Codex wrote (Codex cannot: the worktree's git dir is outside its sandbox)
-git -C "$WT" add -A
+if [ "$BOX" = 1 ]; then
+  # staged straight from the container's tree into the worktree's index: no copy back, so no path can land outside the
+  # worktree and no symlink is followed. A `.git` the container made would be read as a nested repository: refused.
+  if [ -n "$(find "$RUN_DIR/tree" -name .git ! -path '*/node_modules/*' -print 2>/dev/null | head -n 1)" ]; then
+    bounce "guard: the container left a .git entry in the tree"
+  fi
+  gt "$RUN_DIR/tree" add -A
+  if gt "$RUN_DIR/tree" diff --cached --raw --no-renames HEAD | awk '$2 == "160000" && $1 != ":160000"' | grep -q .; then
+    git -C "$WT" reset -q --hard HEAD
+    bounce "guard: the tree adds a nested git repository"
+  fi
+else
+  git -C "$WT" add -A
+fi
 if ! git -C "$WT" diff --cached --quiet; then
   if [ "$KIND" = build ]; then msg="$PR_TITLE"; else msg="$(printf '%s' "${BRANCH#feat/}" | cut -d- -f1): fix from Codex CLI order $ORDER_ID"; fi
   git -C "$WT" -c user.name="Codex CLI ($HOST)" -c user.email="codex-cli@$HOST.invalid" \
     commit --quiet -m "$msg" -m "Built by Codex CLI ($RUN_MODEL) on $HOST from $REPO#$ISSUE comment $ORDER_ID. $(redact "$HINDER")"
 fi
+if [ "$BOX" = 1 ]; then git -C "$WT" reset -q --hard HEAD; git -C "$WT" clean -fdq; fi   # the host worktree follows the commit; nothing reads its files
 HEAD_NOW="$(git -C "$WT" rev-parse HEAD)"
 [ "$HEAD_NOW" != "$START_SHA" ] || { [ "$BLOCKED" = 1 ] && { OUTCOME=blocked; finish; }; bounce "no changes"; }
 
@@ -551,6 +753,35 @@ listed() { # listed PATH: the plan's Files names it, or a folder above it
   done <<< "$ALLOWED"
   return 1
 }
+# leaves LINK TARGET: 0 when the link's target is absolute or climbs out of the repo's root
+leaves() {
+  local depth=0 part IFS=/
+  case "$2" in /*) return 0 ;; esac
+  set -f
+  for part in $(dirname "$1"); do case "$part" in ""|.) ;; *) depth=$((depth + 1)) ;; esac; done
+  for part in $2; do
+    case "$part" in
+      ""|.) ;;
+      ..) depth=$((depth - 1)); if [ "$depth" -lt 0 ]; then set +f; return 0; fi ;;
+      *) depth=$((depth + 1)) ;;
+    esac
+  done
+  set +f
+  return 1
+}
+# links_out: the first symlink this run added or changed whose target leaves the repo
+links_out() {
+  local meta path sha tab
+  tab="$(printf '\t')"
+  while IFS= read -r -d '' meta; do
+    path="${meta#*"$tab"}"; meta="${meta%%"$tab"*}"
+    case "$meta" in 120000\ *) ;; *) continue ;; esac
+    sha="${meta##* }"
+    [ "$(git -C "$WT" rev-parse -q --verify "$START_SHA:$path" 2>/dev/null || true)" != "$sha" ] || continue
+    if leaves "$path" "$(git -C "$WT" cat-file blob "$sha")"; then printf '%s' "$path"; return 0; fi
+  done < <(git -C "$WT" ls-tree -r -z HEAD)
+  return 0
+}
 GUARD_REASON=""
 guard_ok() {
   local p
@@ -562,6 +793,11 @@ guard_ok() {
   if [ -z "$TOKEN" ]; then GUARD_REASON="guard: no token to scan for"; return 1; fi
   if grep -aqF -f <(printf '%s\n' "$TOKEN") "$DIFF" || grep -aqE 'github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}' "$DIFF"; then
     GUARD_REASON="guard: the diff contains a GitHub token"; return 1
+  fi
+  if [ "$BOX" = 1 ]; then
+    # a link the container made that points out of the repo would be followed by whoever checks the branch out next
+    p="$(links_out)" || { GUARD_REASON="guard: could not read the tree's symlinks"; return 1; }
+    if [ -n "$p" ]; then GUARD_REASON="guard: the symlink $p points outside the repo"; return 1; fi
   fi
   while IFS= read -r -d '' p; do
     case "$p" in
@@ -601,9 +837,9 @@ if [ "$BLOCKED" = 0 ]; then
     if [ "$grc" = 0 ]; then TEST_RESULT="green (\`$TBC\`)"
     else TEST_RESULT="red (\`$TBC\`)"; TAIL="$(tail -n 30 "$OUT.test")"; TAIL="${TAIL:-(no output)}"; bounce_keep "test red"; fi
     # the test passed on the tree it ran on; if it rewrote tracked files, that is not the commit we would push
-    if ! git -C "$WT" diff --quiet HEAD --; then
+    if tree_dirty; then
       TEST_RESULT="green but it changed tracked files (\`$TBC\`)"
-      TAIL="$(git -C "$WT" diff --name-only HEAD -- | head -n 20)"
+      TAIL="$(dirty_names)"
       bounce_keep "Test before commit changed tracked files; the pushed commit would differ from the tested tree"
     fi
   fi
@@ -644,9 +880,9 @@ if [ "$BLOCKED" = 0 ]; then
       PROOF_RESULT="red ($PROOF_FILE)"; TAIL="$(tail -n 30 "$OUT.proof")"; TAIL="${TAIL:-(no output)}"; bounce_keep "proof red"
     fi
     PROOF_RESULT="green ($PROOF_FILE)"
-    if ! git -C "$WT" diff --quiet HEAD --; then
+    if tree_dirty; then
       PROOF_RESULT="green but it changed tracked files ($PROOF_FILE)"
-      TAIL="$(git -C "$WT" diff --name-only HEAD -- | head -n 20)"
+      TAIL="$(dirty_names)"
       bounce_keep "Proof changed tracked files; the pushed commit would differ from the tested tree"
     fi
   fi

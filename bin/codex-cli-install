@@ -4,6 +4,8 @@
 #   bash <(curl -fsSL https://raw.githubusercontent.com/conwad-lab/agent-team/main/bin/codex-cli-install)
 #   bin/codex-cli-install --uninstall   stop all jobs, remove the plists, the Keychain item and the config (keeps WORK_DIR)
 #   bin/codex-cli-install --dry-run     print what it would do and the plist it would write; changes nothing
+#   bin/codex-cli-install --container   after the install: build the container image (assets/codex-cli/Dockerfile) and
+#                                       turn container mode on in the config, the image pinned by its id (§ Container)
 #
 # It checks codex, gh, git and jq, that `codex login status` is a ChatGPT sign-in, lists old local Codex loops and
 # offers to stop them, stores the fine-grained token in the login Keychain (typed into `security`'s own prompt, never
@@ -17,8 +19,9 @@ MODE=install
 case "${1:-}" in
   --dry-run) MODE=dry ;;
   --uninstall) MODE=uninstall ;;
+  --container) MODE=container ;;
   "") ;;
-  *) echo "usage: codex-cli-install [--dry-run | --uninstall]" >&2; exit 2 ;;
+  *) echo "usage: codex-cli-install [--dry-run | --uninstall | --container]" >&2; exit 2 ;;
 esac
 
 LABEL=se.agent-team.codex-cli
@@ -61,6 +64,43 @@ render_plist() { # render_plist TEMPLATE SCRIPT PATH LOGS [SLOT]: SLOT 2 and up 
       -e "s#<string>$LABEL</string>#<string>$LABEL$lbl</string>#" "$tpl"
 }
 
+# ---- container mode: build the image, write its id and CODEX_CONTAINER=1 into the config the install already wrote.
+# The human runs this line, so the build is theirs; if it fails, the one command to run by hand is printed.
+if [ "$MODE" = container ]; then
+  [ -f "$CONF" ] || die "ingen config ($CONF). Kör installationsraden utan --container först."
+  command -v docker >/dev/null || die "docker saknas. Installera OrbStack och kör raden igen."
+  docker info >/dev/null 2>&1 || die "docker svarar inte. Starta OrbStack och kör raden igen."
+  # shellcheck disable=SC1090
+  WORK_DIR="$( (. "$CONF"; printf '%s' "${WORK_DIR:-}") )"
+  SRC="$HERE"
+  if [ -z "$SRC" ] || [ ! -f "$SRC/assets/codex-cli/Dockerfile" ]; then
+    SRC="$WORK_DIR/agent-team"
+    [ -d "$SRC/.git" ] || die "pollerns klon saknas ($SRC). Kör installationsraden utan --container först."
+    git -C "$SRC" pull --quiet --ff-only
+  fi
+  [ -f "$SRC/assets/codex-cli/Dockerfile" ] || die "ingen Dockerfile i $SRC/assets/codex-cli."
+  TAG=agent-team-codex-cli:latest
+  CODEX_V="$(codex --version 2>/dev/null < /dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+  BUILD_LINE="docker build --pull -t $TAG --build-arg CODEX_VERSION=${CODEX_V:-latest} $SRC/assets/codex-cli"
+  say "Bygger avbilden (några minuter första gången): $BUILD_LINE"
+  if ! docker build --pull -t "$TAG" --build-arg "CODEX_VERSION=${CODEX_V:-latest}" "$SRC/assets/codex-cli"; then
+    say "Bygget gick inte. Kör den här raden för hand, och sedan installationsraden med --container igen:"
+    say "  $BUILD_LINE"
+    exit 1
+  fi
+  IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$TAG")"
+  [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || die "docker gav inget avbilds-id för $TAG."
+  { grep -v -E '^(CODEX_CONTAINER|CODEX_IMAGE)=' "$CONF" || true; printf 'CODEX_CONTAINER=1\nCODEX_IMAGE=%s\n' "$IMAGE_ID"; } > "$CONF.new"
+  chmod 600 "$CONF.new"; mv "$CONF.new" "$CONF"
+  say "✓ containerläge på: CODEX_CONTAINER=1, CODEX_IMAGE=$IMAGE_ID i $CONF"
+  say "  Codex, installationen och testerna körs nu i containern, med nät och utan token, Keychain och hemmapp."
+  say "  Stänga av: sätt CODEX_CONTAINER=0 i $CONF."
+  say ""
+  say "Provkörning (skriver inget):"
+  "$SRC/bin/codex-cli-poll" --dry-run --container || true
+  exit 0
+fi
+
 if [ "$MODE" = dry ]; then
   [ -n "$HERE" ] && [ -f "$HERE/assets/codex-cli/$LABEL.plist" ] || die "--dry-run needs a checkout of agent-team"
   say "Dry run: nothing is written."
@@ -71,6 +111,7 @@ if [ "$MODE" = dry ]; then
   render_plist "$HERE/assets/codex-cli/$LABEL.plist" "\$HOME/agent-team-builds/agent-team/bin/codex-cli-poll" "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$LOGS"
   say "and, for run slot 2, the same job with the label $LABEL.2 (a job's tick lasts as long as its run; the second job starts the second run, never in a repo the first holds):"
   render_plist "$HERE/assets/codex-cli/$LABEL.plist" "\$HOME/agent-team-builds/agent-team/bin/codex-cli-poll" "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$LOGS" 2 | grep "<string>$LABEL.2</string>"
+  say "Container mode is a separate, later step: --container builds assets/codex-cli/Dockerfile and writes CODEX_CONTAINER=1 and CODEX_IMAGE."
   say "and the nightly update job $UPD_PLIST (team/MODELS.md):"
   render_plist "$HERE/assets/codex-cli/$UPD_LABEL.plist" "\$HOME/agent-team-builds/agent-team/bin/tools-update" "\$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$LOGS"
   exit 0
@@ -103,8 +144,10 @@ WORK_DIR="$(ask 'Arbetsmapp' "$HOME/agent-team-builds")"
 case "$WORK_DIR" in "$HOME/WebProjects"|"$HOME/WebProjects/"*|*[Vv]ault*) die "arbetsmappen får inte ligga under ~/WebProjects eller i en vault." ;; esac
 REPOS="$(ask 'Repon' "$TEAM_REPOS")"
 # the two Codex models an order may name (`Model: astra|sol`); a re-run offers the config's own values
-OLD_MODELS=""; OLD_MODEL=""; OLD_MAX=""; OLD_FREE=""
+OLD_MODELS=""; OLD_MODEL=""; OLD_MAX=""; OLD_FREE=""; OLD_BOX=""
 if [ -f "$CONF" ]; then
+  # container mode's lines (--container wrote them, or the human) are carried over as they stand
+  OLD_BOX="$(grep -E '^(CODEX_CONTAINER|CODEX_IMAGE|CODEX_CONTAINER_LIMITS|CODEX_CONTAINER_USER|CODEX_EGRESS|CODEX_EFFORT)=' "$CONF" || true)"
   # shellcheck disable=SC1090
   OLD_MAX="$( (. "$CONF"; printf '%s' "${MAX_RUNS:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090
@@ -152,6 +195,9 @@ sed -e "s#^HOST=.*#HOST=$(esc "$HOST")#" -e "s#^WORK_DIR=.*#WORK_DIR=\"$(esc "$W
     -e "s#^MODEL=.*#MODEL=$ASTRA_ID#" -e "s#^MODELS=.*#MODELS=\"$MODELS_LINE\"#" \
     ${MAX_RUNS_V:+-e "s#^MAX_RUNS=.*#MAX_RUNS=$MAX_RUNS_V#"} ${MIN_FREE_V:+-e "s#^MIN_FREE_GB=.*#MIN_FREE_GB=$MIN_FREE_V#"} \
     "$SRC/assets/codex-cli/codex-cli.env.example" > "$CONF"
+if [ -n "$OLD_BOX" ]; then
+  { grep -v -E '^(CODEX_CONTAINER|CODEX_IMAGE)=' "$CONF" || true; printf '%s\n' "$OLD_BOX"; } > "$CONF.new" && mv "$CONF.new" "$CONF"
+fi
 chmod 600 "$CONF"
 say "✓ $CONF"
 say "✓ MODELS=\"$MODELS_LINE\" (en order utan Model-rad kör $ASTRA_ID)"
