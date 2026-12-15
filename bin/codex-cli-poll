@@ -113,9 +113,10 @@ box_args() { # box_args NAME DIR: fills BOX_ARGS up to the mounts; the caller ad
 box_codex_args() { # box_codex_args MODEL [INSTALL_CMD]: Codex's own run, on $RUN_DIR/tree; the prompt comes on stdin
   box_args "$BOX_NAME" "$RUN_DIR/tree"
   BOX_ARGS+=(-i -v "$RUN_DIR/codex-home:/home/codex/.codex" -v "$RUN_DIR/auth.json:/home/codex/.codex/auth.json:ro" "$CODEX_IMAGE")
-  # the install command first, in this same container, its output in the codex-home; 97 says it failed
+  # the install command first, in this same container; 97 says it failed. Its output goes to docker's own output, a
+  # file of the host's: nothing the host reads back is a path the container can turn into a symlink
   # shellcheck disable=SC2016
-  [ -z "${2:-}" ] || BOX_ARGS+=(bash -c 'bash -c "$1" < /dev/null > "$2" 2>&1 || exit 97; shift 2; exec "$@"' box "$2" /home/codex/.codex/install.log)
+  [ -z "${2:-}" ] || BOX_ARGS+=(bash -c 'bash -c "$1" < /dev/null || exit 97; shift; exec "$@"' box "$2")
   BOX_ARGS+=(codex exec -m "$1" -s danger-full-access --skip-git-repo-check -o /home/codex/.codex/last.md -)
 }
 box_proxy_args() { # the egress sidecar: the same image, tinyproxy with the allowlist, on the run's internal network
@@ -665,8 +666,8 @@ while kill -0 "$CPID" 2>/dev/null; do
   if [ "$size" = 0 ]; then
     size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
   fi
-  # in the container the install runs first and writes no session file: its log counts as output
-  if [ "$BOX" = 1 ] && [ -f "$RUN_DIR/codex-home/install.log" ]; then size=$(( size + $(wc -c < "$RUN_DIR/codex-home/install.log" | tr -d ' ') )); fi
+  # in the container the install runs first and writes no session file: the run's own output (a host file) counts too
+  if [ "$BOX" = 1 ]; then size=$(( size + $(wc -c < "$OUT" | tr -d ' ') )); fi
   if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
   if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
   elif [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
@@ -680,10 +681,11 @@ done
 wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
 [ -z "$KILLED" ] || { TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; bounce "$KILLED"; }
 if [ "$BOX" = 1 ] && [ "$CRC" = 97 ] && [ -n "$INSTALL_CMD" ] && [ ! -e "$RUN_DIR/codex-home/last.md" ]; then
-  TAIL="$(tail -n 30 "$RUN_DIR/codex-home/install.log" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
+  TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
   bounce "install failed (\`$INSTALL_CMD\`)"
 fi
-if [ "$BOX" = 1 ] && [ -f "$RUN_DIR/codex-home/last.md" ] && [ ! -L "$RUN_DIR/codex-home/last.md" ]; then cp "$RUN_DIR/codex-home/last.md" "$LAST"; fi
+# the one file the host reads out of the container's codex-home: only as a regular file, never through a link
+if [ "$BOX" = 1 ] && [ ! -L "$RUN_DIR/codex-home/last.md" ] && [ -f "$RUN_DIR/codex-home/last.md" ]; then cp "$RUN_DIR/codex-home/last.md" "$LAST"; fi
 
 # ---- Hinder line: the last non-empty line of Codex's last message
 hl=""

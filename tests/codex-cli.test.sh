@@ -715,6 +715,7 @@ case "$mode" in
   linkin)  mkdir -p d; ln -s ../hello.txt d/in; echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
   linkvia) echo hi > hello.txt; mkdir -p a; ln -s .. a/up; ln -s a/up/../outside out; printf 'Hinder: inga\n' > "$last" ;;
   linkloop) echo hi > hello.txt; ln -s l2/x l1; ln -s l1/y l2; printf 'Hinder: inga\n' > "$last" ;;
+  lastlink) echo hi > hello.txt; echo "HOSTSECRET" > "$ST/hostsecret"; printf 'Hinder: inga\n' >> "$ST/hostsecret"; rm -f "$last"; ln -s "$ST/hostsecret" "$last" ;;
   dotgit)  echo hi > hello.txt; mkdir -p sub/.git; printf 'Hinder: inga\n' > "$last" ;;
 esac
 C
@@ -748,6 +749,8 @@ reset linkvia; tick
 check "container: a symlink that leaves the repo through another symlink is refused" 'last_comment | grep -q "^Reason: guard: the symlink out points outside the repo" && ! remote_has feat/001-x'
 reset linkloop; tick
 check "container: symlinks that never settle are refused" 'last_comment | grep -q "^Reason: guard: the symlink .* points outside the repo" && ! remote_has feat/001-x'
+reset lastlink; tick
+check "container: a last message that is a symlink is not read on the host" 'last_comment | grep -q "^Reason: no Hinder line" && ! bodies | grep -q HOSTSECRET && ! grep -rq HOSTSECRET $T/work'
 reset dotgit; tick
 check "container: a .git entry made in the tree is refused before git reads it" 'last_comment | grep -q "^Reason: guard: the container left a .git entry in the tree" && ! remote_has feat/001-x'
 
