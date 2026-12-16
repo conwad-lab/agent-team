@@ -65,6 +65,12 @@ CODEX_CONTAINER_LIMITS="${CODEX_CONTAINER_LIMITS:---memory 8g --cpus 4 --pids-li
 CODEX_CONTAINER_USER="${CODEX_CONTAINER_USER:-1000:1000}"        # never root
 CODEX_EGRESS="${CODEX_EGRESS:-}"                                 # domains the container may reach; empty: open egress
 CODEX_EFFORT="${CODEX_EFFORT:-}"                                 # model_reasoning_effort for the container's config.toml
+CODEX_FIX_REPOS="${CODEX_FIX_REPOS:-}"
+CODEX_FIX_ROUNDS="${CODEX_FIX_ROUNDS-3}"
+if [[ "$CODEX_FIX_ROUNDS" =~ ^0*([0-5])$ ]]; then CODEX_FIX_ROUNDS="${BASH_REMATCH[1]}"
+elif [[ "$CODEX_FIX_ROUNDS" =~ ^[0-9]+$ ]]; then CODEX_FIX_ROUNDS=5
+else CODEX_FIX_ROUNDS=0; fi
+FIX_MAX=0; FIX_N=0
 CODEX_AUTH="${CODEX_AUTH:-${CODEX_HOME:-$HOME/.codex}/auth.json}"
 
 [[ "$MAX_RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "codex-cli-poll: MAX_RUNS must be a whole number of 1 or more, not '$MAX_RUNS'" >&2; exit 2; }
@@ -110,8 +116,8 @@ box_args() { # box_args NAME DIR: fills BOX_ARGS up to the mounts; the caller ad
   fi
   BOX_ARGS+=(-v "$2:/work" -w /work)
 }
-box_codex_args() { # box_codex_args MODEL [INSTALL_CMD]: Codex's own run, on $RUN_DIR/tree; the prompt comes on stdin
-  box_args "$BOX_NAME" "$RUN_DIR/tree"
+box_codex_args() { # box_codex_args MODEL [INSTALL_CMD] [NAME]: Codex's own run, on $RUN_DIR/tree; the prompt comes on stdin
+  box_args "${3:-$BOX_NAME}" "$RUN_DIR/tree"
   BOX_ARGS+=(-i -v "$RUN_DIR/codex-home:/home/codex/.codex" -v "$RUN_DIR/auth.json:/home/codex/.codex/auth.json:ro" "$CODEX_IMAGE")
   # the install command first, in this same container; 97 says it failed. Its output goes to docker's own output, a
   # file of the host's: nothing the host reads back is a path the container can turn into a symlink
@@ -376,6 +382,9 @@ done < <(printf '%s' "$search" | jq -r '.items[]? | [(.repository_url | sub("^.*
 ORDER_ID="$(printf '%s' "$ORDER" | jq -r .id)"
 ORDER_BODY="$(printf '%s' "$ORDER" | jq -r '.body | gsub("\r"; "")')"
 KIND="$(printf '%s\n' "$ORDER_BODY" | head -1 | sed -E 's/^codex-cli: ([a-z]+).*/\1/')"
+if [ "$BOX" = 1 ] && [ "$KIND" = build ] && [[ " $CODEX_FIX_REPOS " == *" $REPO "* ]]; then
+  FIX_MAX="$CODEX_FIX_ROUNDS"
+fi
 field() { printf '%s\n' "$ORDER_BODY" | sed -n -E "s/^$1:[[:space:]]*(.*[^[:space:]])[[:space:]]*\$/\\1/p" | head -1; }
 BRANCH="$(field Branch)"; PLAN="$(field Plan)"; PR_TITLE="$(field 'PR title')"; MODEL_NAME="$(field Model)"
 if [ "$DRY" = 1 ]; then log "dry-run: would take $KIND order $ORDER_ID on $REPO#$ISSUE (branch $BRANCH)"; exit 0; fi
@@ -639,50 +648,55 @@ $PROMPT_NET
 --- WORK ORDER (GitHub $REPO#$ISSUE, comment $ORDER_ID) ---
 $ORDER_BODY
 --- END WORK ORDER ---"
-if [ "$BOX" = 1 ]; then box_proxy_up; box_codex_args "$RUN_MODEL" "$INSTALL_CMD"; fi
-set -m   # own process group: the time limit and stall watch stop Codex and everything it started
-if [ "$BOX" = 1 ]; then
-  # the container is the boundary: full access inside it, network on, and nothing of the host's but the tree and the
-  # sign-in copy
-  ( printf '%s\n' "$PROMPT" | dockerx "${BOX_ARGS[@]}" ) > "$OUT" 2>&1 &
-else
-(
-  cd "$WT"
-  printf '%s\n' "$PROMPT" | exec env $NO_GH_TOKENS \
-    codex exec -m "$RUN_MODEL" -s workspace-write -o "$LAST" -
-) > "$OUT" 2>&1 &
-fi
-CPID=$!
-set +m
-last_size=-1; last_change=$(date +%s); KILLED=""
-while kill -0 "$CPID" 2>/dev/null; do
-  sleep "$POLL_SEC"
-  now=$(date +%s)
-  # only this run's session files (they name its worktree as cwd), so another run's output does not keep a stalled one
-  # alive; none names it (another file format): every newer session file, as before
+run_codex_once() {
+  local prompt="$1" name="$2" CPID last_size last_change now size
+  if [ "$BOX" = 1 ]; then box_proxy_up; box_codex_args "$RUN_MODEL" "$INSTALL_CMD" "$name"; fi
+  set -m   # own process group: the time limit and stall watch stop Codex and everything it started
   if [ "$BOX" = 1 ]; then
-    # container mode: the session files are the container's to write, so the host opens none of them (a file name or
-    # a link there could point it anywhere). Activity is the run's own output, which docker hands the host: the
-    # install's and Codex's progress lines
-    size="$(wc -c < "$OUT" | tr -d ' ')"
+    # the container is the boundary: full access inside it, network on, and nothing of the host's but the tree and the
+    # sign-in copy
+    ( printf '%s\n' "$prompt" | dockerx "${BOX_ARGS[@]}" ) > "$OUT" 2>&1 &
   else
-  size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec grep -lF -- "$WT" {} + 2>/dev/null || true; } \
-            | while IFS= read -r sf; do cat "$sf"; done | wc -c | tr -d ' ')"
-  if [ "$size" = 0 ]; then
-    size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
+  (
+    cd "$WT"
+    printf '%s\n' "$prompt" | exec env $NO_GH_TOKENS \
+      codex exec -m "$RUN_MODEL" -s workspace-write -o "$LAST" -
+  ) > "$OUT" 2>&1 &
   fi
-  fi
-  if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
-  if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
-  elif [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
-  if [ -n "$KILLED" ]; then
-    [ "$BOX" = 0 ] || dockerx rm -f "$BOX_NAME" >/dev/null 2>&1 || true
-    kill -TERM -- "-$CPID" 2>/dev/null || true
-    sleep 2; kill -KILL -- "-$CPID" 2>/dev/null || true
-    break
-  fi
-done
-wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
+  CPID=$!
+  set +m
+  last_size=-1; last_change=$(date +%s); KILLED=""
+  while kill -0 "$CPID" 2>/dev/null; do
+    sleep "$POLL_SEC"
+    now=$(date +%s)
+    # only this run's session files (they name its worktree as cwd), so another run's output does not keep a stalled one
+    # alive; none names it (another file format): every newer session file, as before
+    if [ "$BOX" = 1 ]; then
+      # container mode: the session files are the container's to write, so the host opens none of them (a file name or
+      # a link there could point it anywhere). Activity is the run's own output, which docker hands the host: the
+      # install's and Codex's progress lines
+      size="$(wc -c < "$OUT" | tr -d ' ')"
+    else
+    size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec grep -lF -- "$WT" {} + 2>/dev/null || true; } \
+              | while IFS= read -r sf; do cat "$sf"; done | wc -c | tr -d ' ')"
+    if [ "$size" = 0 ]; then
+      size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
+    fi
+    fi
+    if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
+    if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
+    elif [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
+    if [ -n "$KILLED" ]; then
+      [ "$BOX" = 0 ] || dockerx rm -f "$name" >/dev/null 2>&1 || true
+      kill -TERM -- "-$CPID" 2>/dev/null || true
+      sleep 2; kill -KILL -- "-$CPID" 2>/dev/null || true
+      break
+    fi
+  done
+  wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
+}
+
+run_codex_once "$PROMPT" "$BOX_NAME"
 [ -z "$KILLED" ] || { TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; bounce "$KILLED"; }
 if [ "$BOX" = 1 ] && [ "$CRC" = 97 ] && [ -n "$INSTALL_CMD" ] && [ ! -e "$RUN_DIR/codex-home/last.md" ]; then
   TAIL="$(tail -n 30 "$OUT" 2>/dev/null || true)"; TAIL="${TAIL:-(no output)}"
@@ -723,26 +737,31 @@ EOF_ITEMS
 fi
 
 # ---- commit what Codex wrote (Codex cannot: the worktree's git dir is outside its sandbox)
-if [ "$BOX" = 1 ]; then
-  # staged straight from the container's tree into the worktree's index: no copy back, so no path can land outside the
-  # worktree and no symlink is followed. A `.git` the container made would be read as a nested repository: refused.
-  if [ -n "$(find "$RUN_DIR/tree" -name .git ! -path '*/node_modules/*' -print 2>/dev/null | head -n 1)" ]; then
-    bounce "guard: the container left a .git entry in the tree"
+commit_work() {
+  local msg="$1"
+  if [ "$BOX" = 1 ]; then
+    # staged straight from the container's tree into the worktree's index: no copy back, so no path can land outside the
+    # worktree and no symlink is followed. A `.git` the container made would be read as a nested repository: refused.
+    if [ -n "$(find "$RUN_DIR/tree" -name .git ! -path '*/node_modules/*' -print 2>/dev/null | head -n 1)" ]; then
+      bounce "guard: the container left a .git entry in the tree"
+    fi
+    gt "$RUN_DIR/tree" add -A
+    if gt "$RUN_DIR/tree" diff --cached --raw --no-renames HEAD | awk '$2 == "160000" && $1 != ":160000"' | grep -q .; then
+      git -C "$WT" reset -q --hard HEAD
+      bounce "guard: the tree adds a nested git repository"
+    fi
+  else
+    git -C "$WT" add -A
   fi
-  gt "$RUN_DIR/tree" add -A
-  if gt "$RUN_DIR/tree" diff --cached --raw --no-renames HEAD | awk '$2 == "160000" && $1 != ":160000"' | grep -q .; then
-    git -C "$WT" reset -q --hard HEAD
-    bounce "guard: the tree adds a nested git repository"
+  if ! git -C "$WT" diff --cached --quiet; then
+    git -C "$WT" -c user.name="Codex CLI ($HOST)" -c user.email="codex-cli@$HOST.invalid" \
+      commit --quiet -m "$msg" -m "Built by Codex CLI ($RUN_MODEL) on $HOST from $REPO#$ISSUE comment $ORDER_ID. $(redact "$HINDER")"
   fi
-else
-  git -C "$WT" add -A
-fi
-if ! git -C "$WT" diff --cached --quiet; then
-  if [ "$KIND" = build ]; then msg="$PR_TITLE"; else msg="$(printf '%s' "${BRANCH#feat/}" | cut -d- -f1): fix from Codex CLI order $ORDER_ID"; fi
-  git -C "$WT" -c user.name="Codex CLI ($HOST)" -c user.email="codex-cli@$HOST.invalid" \
-    commit --quiet -m "$msg" -m "Built by Codex CLI ($RUN_MODEL) on $HOST from $REPO#$ISSUE comment $ORDER_ID. $(redact "$HINDER")"
-fi
-if [ "$BOX" = 1 ]; then git -C "$WT" reset -q --hard HEAD; git -C "$WT" clean -fdq; fi   # the host worktree follows the commit; nothing reads its files
+  if [ "$BOX" = 1 ]; then git -C "$WT" reset -q --hard HEAD; git -C "$WT" clean -fdq; fi   # the host worktree follows the commit; nothing reads its files
+}
+
+if [ "$KIND" = build ]; then msg="$PR_TITLE"; else msg="$(printf '%s' "${BRANCH#feat/}" | cut -d- -f1): fix from Codex CLI order $ORDER_ID"; fi
+commit_work "$msg"
 HEAD_NOW="$(git -C "$WT" rev-parse HEAD)"
 [ "$HEAD_NOW" != "$START_SHA" ] || { [ "$BLOCKED" = 1 ] && { OUTCOME=blocked; finish; }; bounce "no changes"; }
 
