@@ -321,7 +321,7 @@ jobs:
                   rules|codexj)
                     # the walls, red whatever the green lists below come to hold
                     case "$g" in
-                      .github/*|*/.github/*|.claude/*|*/.claude/*|REVIEW.md|.gitmodules|assets/cloud/main-ruleset.json|"$SUB"|"$SUB"/*)
+                      .github|*/.github|.github/*|*/.github/*|.claude|*/.claude|.claude/*|*/.claude/*|REVIEW.md|.gitmodules|assets/cloud/main-ruleset.json|"$SUB"|"$SUB"/*)
                         red "$g is a wall (workflows, settings.json, REVIEW.md, rulesets, the submodule)" ;;
                     esac
                     [ "$g" != "$PAUSE" ] || red "$PAUSE changes only in a PR of its own"
@@ -343,6 +343,12 @@ jobs:
                           if [[ $g == $p ]] || [[ $p == */ && $g == "$p"* ]] || [[ $g == "$p"/* ]]; then refuse "$g is on $key ($p)"; fi
                         done <<<"$(globs <<<"$line")"
                       done
+                      # a symlink (or submodule) can bring a wall in under a light name: only regular files pass
+                      if [ "$g" = "$f" ] && [ "$st" != removed ]; then
+                        enc=$(jq -rn --arg p "$g" '$p | split("/") | map(@uri) | join("/")')
+                        ty=$(gh api "repos/$REPO/contents/$enc?ref=$head" --jq .type 2>&1) || refuse "could not read the type of $g at the head"
+                        [ "$ty" = file ] || refuse "$g is a $ty, not a regular file"
+                      fi
                     elif [ -n "$home" ]; then
                       case "$g" in
                         AGENTS.md|assets/root/AGENTS.md|team/CLOUD.md|team/SETUP.md) [ "$st" = modified ] || red "$g is $st, not modified" ;;

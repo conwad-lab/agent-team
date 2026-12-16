@@ -245,6 +245,8 @@ light() {
   put repos/o/r/pulls/7/reviews '[]'
   put "repos/o/r/commits/$H" '{"files":[{"filename":"queue.md"}]}'
   sed -i 's/2222222/1111111/g' "$A/repos~o~r~issues~7~comments"
+  put "repos/o/r/contents/content/alt%20text.md?ref=$H" '{"type":"file"}'
+  put "repos/o/r/contents/queue.md?ref=$H" '{"type":"file"}'
 }
 light_refused() {
   arun
@@ -261,8 +263,13 @@ light; put repos/o/r/pulls/7/files '[{"status":"renamed","filename":"queue.md","
 for path in .github/workflows/test.yml .claude/settings.json .team/reviews/a.md REVIEW.md content/guard/a content/legal/a content/pay/a content/auth/a; do
   light codex-judged '`*`'
   put repos/o/r/pulls/7/files "[{\"status\":\"modified\",\"filename\":\"$path\"}]"
+  put "repos/o/r/contents/$path?ref=$H" '{"type":"file"}'
   light_refused "$path is"
 done
+# a symlink or a wall root named as a light path (Codex M1 on #73)
+light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":".claude"}]'; light_refused ".claude is a wall"
+light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":"content/link"}]'; put "repos/o/r/contents/content/link?ref=$H" '{"type":"symlink"}'; light_refused "content/link is a symlink, not a regular file"
+light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":"content/x"}]'; light_refused "could not read the type of content/x"
 light; put "repos/o/r/commits/$H/check-runs?per_page=100" '{"check_runs":[{"id":5,"name":"CI","status":"completed","conclusion":"failure"}]}'; light_refused "check CI is failure"
 light; sed -i 's/Codex Review/P0/' "$A/repos~o~r~issues~7~comments"; light_refused "Codex left a P0"
 light; put repos/o/r/issues/7/comments '[]'; arun
