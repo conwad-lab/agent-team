@@ -231,6 +231,46 @@ amerged() { grep -q "^api -X PUT repos/o/r/pulls/7/merge -f sha=$H -f merge_meth
 asaid() { grep -q -- "$1" "$A/calls"; }
 quiet() { ! grep -q 'issues/7/comments -f body' "$A/calls"; }
 
+# Codex judges a listed diff without a Judge file or posted verdict.
+light() {
+  asetup
+  content repos/o/r/contents/AGENTS.md main "## Team settings
+- **Auto-merge:** ${1-release, rules, codex-judged}
+- **Codex-judged paths:** ${2-\`content/**\`, \`queue.md\`}
+- **Guard paths:** \`content/guard/**\`
+- **Human-only paths:** \`content/legal/**\`
+- **Human-merge paths:** \`content/pay/**\`
+- **Adversarial paths:** \`content/auth/**\`"
+  put repos/o/r/pulls/7/files '[{"status":"modified","filename":"content/alt text.md"},{"status":"added","filename":"queue.md"}]'
+  put repos/o/r/pulls/7/reviews '[]'
+  put "repos/o/r/commits/$H" '{"files":[{"filename":"queue.md"}]}'
+  sed -i 's/2222222/1111111/g' "$A/repos~o~r~issues~7~comments"
+}
+light_refused() {
+  arun
+  ! amerged && asaid "agent-team-merge (codex-judged) did not merge, head $H: $1" && ok "codex-judged refuses $1" || { nok "codex-judged: $1"; cat "$A/out"; }
+}
+light; arun
+amerged && asaid "Merged by agent-team-merge (codex-judged): head $H" && asaid "DELETE repos/o/r/git/refs/heads/bump" && ok "codex-judged merges listed paths" || nok "codex-judged clean"
+light rules; arun
+! amerged && quiet && ok "codex-judged off unless listed" || nok "codex-judged off"
+for list in none 'content/**' '`*` plus prose' '`content/**`'; do
+  light codex-judged "$list"; light_refused ".*outside Codex-judged paths"
+done
+light; put repos/o/r/pulls/7/files '[{"status":"renamed","filename":"queue.md","previous_filename":"app.js"}]'; light_refused "app.js is outside"
+for path in .github/workflows/test.yml .claude/settings.json .team/reviews/a.md REVIEW.md content/guard/a content/legal/a content/pay/a content/auth/a; do
+  light codex-judged '`*`'
+  put repos/o/r/pulls/7/files "[{\"status\":\"modified\",\"filename\":\"$path\"}]"
+  light_refused "$path is"
+done
+light; put "repos/o/r/commits/$H/check-runs?per_page=100" '{"check_runs":[{"id":5,"name":"CI","status":"completed","conclusion":"failure"}]}'; light_refused "check CI is failure"
+light; sed -i 's/Codex Review/P0/' "$A/repos~o~r~issues~7~comments"; light_refused "Codex left a P0"
+light; put repos/o/r/issues/7/comments '[]'; arun
+! amerged && grep -q "no finished Codex review" "$A/out" && ok "codex-judged waits for review" || nok "codex-judged unfinished"
+light; put "repos/o/r/compare/main...$H" '{"behind_by":2}'; light_refused "the branch is 2 commits behind"
+light; content repos/o/r/contents/.team/automerge-pause main 'until: 2099-12-31'; light_refused ".*paused until"
+
+
 asetup; arun
 amerged && asaid "Merged by agent-team-merge (release bump): head $H" && asaid "DELETE repos/o/r/git/refs/heads/bump" && [ "$(cat "$A/rc")" = 0 ] && ok "auto: a green release bump merges the head, deletes the branch, says so" || { nok "auto: green bump merges"; cat "$A/out"; }
 
