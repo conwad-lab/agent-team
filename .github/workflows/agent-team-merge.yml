@@ -143,7 +143,7 @@ jobs:
       group: agent-team-auto-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha || github.event.check_suite.head_sha }}
       cancel-in-progress: false
     steps:
-      - name: Merge a release bump or a green rule change on agreement
+      - name: Merge eligible release, rules and codex-judged PRs
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -160,7 +160,7 @@ jobs:
           # a Codex finding that blocks agreement (CLOUD.md [J10] c): a P0/P1 badge or an M/S number
           FIND='\\bP[01]\\b|\\b[MS][0-9]+\\b'
           # the Team settings keys that turn this job on or widen it: a line naming one changes only on a card
-          KEYS='^#|auto-merge|human-merge paths|human-only paths|guard paths|stories in flight|\*\*merge:\*\*'
+          KEYS='^#|auto-merge|codex-judged paths|adversarial paths|human-merge paths|human-only paths|guard paths|stories in flight|\*\*merge:\*\*'
           # markup that can hide a section or change where one starts (CommonMark HTML blocks open on any line that begins with <):
           # a line that begins with <, comment, processing-instruction, declaration and CDATA markers anywhere, code fences, heading underlines, block tags
           MARKUP='^[[:space:]]*<|<!|-->|<\?|\?>|\]\]>|^[[:space:]]*(```|~~~)|^[[:space:]]*(=+|-{2,})[[:space:]]*$|<[[:space:]]*/?[[:space:]]*(details|summary|div|span|pre|script|style|textarea|template|table|p|section)([[:space:]>/]|$)'
@@ -202,21 +202,21 @@ jobs:
             # no AGENTS.md is Auto-merge off, not an error; any other failure is one
             err=$(gh api "repos/$REPO/contents/AGENTS.md?ref=$defb" 2>&1 >/dev/null) || true # not in a pipe: pipefail
             if grep -q 'HTTP 404' <<<"$err"; then
-              echo "no AGENTS.md on $defb, so no Auto-merge: release or rules; nothing to do"; exit 0
+              echo "no AGENTS.md on $defb, so no Auto-merge: release, rules or codex-judged; nothing to do"; exit 0
             fi
             echo "could not read AGENTS.md on $defb"; exit 1
           fi
           ts=$(settings <<<"$agents") # captured first: grep -q in a pipe can kill the writer under pipefail
-          # Auto-merge: a comma list of release and rules; none, absent or any other word is off
-          AM_RELEASE=""; AM_RULES=""; am_bad=""
+          # Auto-merge: a comma list of release, rules and codex-judged; none, absent or any other word is off
+          AM_RELEASE=""; AM_RULES=""; AM_CODEX=""; am_bad=""
           set -f
           for w in $(value Auto-merge <<<"$ts" | head -n 1 | tr ',' ' '); do
-            case "$w" in release) AM_RELEASE=1 ;; rules) AM_RULES=1 ;; none) ;; *) am_bad=$w ;; esac
+            case "$w" in release) AM_RELEASE=1 ;; rules) AM_RULES=1 ;; codex-judged) AM_CODEX=1 ;; none) ;; *) am_bad=$w ;; esac
           done
           set +f
-          [ -z "$am_bad" ] || { echo "Auto-merge on $defb names '$am_bad', which is not release, rules or none: off"; exit 0; }
-          if [ -z "$AM_RELEASE$AM_RULES" ]; then
-            echo "Team settings on $defb do not say Auto-merge: release or rules; nothing to do"; exit 0
+          [ -z "$am_bad" ] || { echo "Auto-merge on $defb names '$am_bad', which is not release, rules, codex-judged or none: off"; exit 0; }
+          if [ -z "$AM_RELEASE$AM_RULES$AM_CODEX" ]; then
+            echo "Team settings on $defb do not say Auto-merge: release, rules or codex-judged; nothing to do"; exit 0
           fi
           # the repo's own Human-only paths, backticked globs; text that is neither `none` nor globs refuses every PR
           honly=$(sed -n 's/^- \*\*Human-only paths:\*\*//p' <<<"$ts" | head -n 1 | sed 's/<!--.*//')
@@ -224,6 +224,9 @@ jobs:
           hbad=""; [ -z "$hglobs" ] && ! grep -qE '^[[:space:]]*(none)?[[:space:]]*$' <<<"$honly" && hbad=1
           # Guard paths: the repo's own additions to the red list of the rules class, read here from the default branch only
           gline=$(value 'Guard paths' <<<"$ts"); gglobs=$(globs <<<"$gline"); gbad=""; notglobs <<<"$gline" && gbad=1
+          light=$(value 'Codex-judged paths' <<<"$ts")
+          allowed=""
+          if [[ $light != *$'\n'* ]] && grep -qE '^([[:space:]]*`[^`]+`[[:space:],]*)+$' <<<"$light"; then allowed=$(globs <<<"$light"); fi
           if [ -z "${PRS// }" ] && [ -n "${HEAD_SHA:-}" ]; then
             PRS=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '.[] | select(.state == "open") | .number') || PRS=""
           fi
@@ -239,7 +242,7 @@ jobs:
             # a breach the Builder or the Judge can mend: a red check, a Codex finding, a stale branch
             refuse() { note "$1" "The Judge goes on as CLOUD.md § Judge 5 says."; }
             # a breach of the class itself: outside a release bump, or a red change under rules
-            red() { [ "$class" != release ] || refuse "$1"; note "$1" "A red change: the PR goes to a decision card (CLOUD.md § Human approval)."; }
+            red() { [ "$class" != release ] && [ "$class" != codexj ] || refuse "$1"; note "$1" "A red change: the PR goes to a decision card (CLOUD.md § Human approval)."; }
             pr=$(gh api "repos/$REPO/pulls/$PR") || { echo "could not read #$PR"; exit 1; }
             head=$(jq -r .head.sha <<<"$pr"); ref=$(jq -r .head.ref <<<"$pr"); title=$(jq -r '.title // ""' <<<"$pr")
             [ "$(jq -r .state <<<"$pr")" = open ] || later "the PR is not open"
@@ -254,15 +257,19 @@ jobs:
             if awk -F'\t' -v s="$SUB" '$2 == s {f=1} END {exit !f}' <<<"$files"; then
               [ -n "$AM_RELEASE" ] || later "the submodule moves and Auto-merge on $defb does not list release"
               class=release
-            else
+            elif grep -qE '^([0-9A-Za-z]+: )?Rulebook story\.' <<<"$title"; then
               [ -n "$AM_RULES" ] || later "the submodule $SUB does not move: not a release bump"
-              grep -qE '^([0-9A-Za-z]+: )?Rulebook story\.' <<<"$title" || later "not a release bump and not titled 'Rulebook story.'"
               class=rules; MARK='agent-team-merge (rules) did not merge'
               # the rulebook's own repo (agent-team): team/CLOUD.md and no .team/team.md on the default branch
               if has team/CLOUD.md "$defb" && ! has .team/team.md "$defb"; then home=1; PAUSE=team/automerge-pause; fi
               # tightening: a PR that only sets or extends the pause, or only adds Guard paths, needs the Judge alone
               names=$(awk -F'\t' '{print $2; if ($3 != "") print $3}' <<<"$files" | { if [ -n "$home" ]; then cat; else grep -v '^\.team/reviews/' || true; fi; } | sort -u)
               if [ "$names" = "$PAUSE" ]; then class=pause; elif [ "$names" = AGENTS.md ]; then class=guard; fi
+            else
+              [ -n "$AM_CODEX" ] || later "not a release bump and not titled 'Rulebook story.'"
+              class=codexj; MARK='agent-team-merge (codex-judged) did not merge'
+              if has team/CLOUD.md "$defb" && ! has .team/team.md "$defb"; then home=1; PAUSE=team/automerge-pause; fi
+              [ -n "$files" ] || refuse "no changed paths"
             fi
             cmp=$(gh api "repos/$REPO/compare/$defb...$head") || { echo "could not compare $defb...$head"; exit 1; }
             mb=$(jq -r .merge_base_commit.sha <<<"$cmp")
@@ -311,14 +318,32 @@ jobs:
                       .team/backlog/*|.team/plans/*|.team/reviews/*|.team/ORDER.md|.team/team.md|.team/PAPERCUTS.md) ;;
                       *) refuse "$g is outside a release bump (the submodule, .team/ board and review files, .team/team.md, AGENTS.md Team settings)" ;;
                     esac ;;
-                  rules)
+                  rules|codexj)
                     # the walls, red whatever the green lists below come to hold
                     case "$g" in
                       .github/*|*/.github/*|.claude/*|*/.claude/*|REVIEW.md|.gitmodules|assets/cloud/main-ruleset.json|"$SUB"|"$SUB"/*)
                         red "$g is a wall (workflows, settings.json, REVIEW.md, rulesets, the submodule)" ;;
                     esac
                     [ "$g" != "$PAUSE" ] || red "$PAUSE changes only in a PR of its own"
-                    if [ -n "$home" ]; then
+                    if [ "$class" = codexj ]; then
+                      case "$g" in
+                        .team/reviews/*|AGENTS.md|assets/root/AGENTS.md|.team/team.md|team/CLOUD.md|team/SETUP.md)
+                          refuse "$g is a review or protected settings path" ;;
+                      esac
+                      match=""
+                      while IFS= read -r p; do
+                        if [ -n "$p" ] && [[ $g == $p ]]; then match=1; break; fi
+                      done <<<"$allowed"
+                      [ -n "$match" ] || refuse "$g is outside Codex-judged paths"
+                      for key in 'Human-merge paths' 'Adversarial paths' 'Human-only paths'; do
+                        line=$(value "$key" <<<"$ts")
+                        notglobs <<<"$line" && refuse "unreadable $key in AGENTS.md"
+                        while IFS= read -r p; do
+                          [ -n "$p" ] || continue
+                          if [[ $g == $p ]] || [[ $p == */ && $g == "$p"* ]] || [[ $g == "$p"/* ]]; then refuse "$g is on $key ($p)"; fi
+                        done <<<"$(globs <<<"$line")"
+                      done
+                    elif [ -n "$home" ]; then
                       case "$g" in
                         AGENTS.md|assets/root/AGENTS.md|team/CLOUD.md|team/SETUP.md) [ "$st" = modified ] || red "$g is $st, not modified" ;;
                         team/*|bin/*|tests/*|assets/cloud/project-instructions.md|README.md|CHANGELOG*|VERSION) ;;
@@ -369,7 +394,7 @@ jobs:
               # a guarded key's whole entry, its continuation lines too (Codex M1 on relationsmodellen-site #80): every top-level
               # bullet of Team settings whose first line names a key, with all lines up to the next top-level bullet, the same at both ends
               # the entry ends where Markdown ends the list item: after a blank line, at the first line that is not indented (Codex M2 on #42)
-              guarded() { settings | awk '/^[-*+][[:space:]]/ {k = (tolower($0) ~ /auto-merge|human-merge paths|human-only paths|guard paths|stories in flight|\*\*merge:\*\*/); b = 0; if (k) print; next}
+              guarded() { settings | awk '/^[-*+][[:space:]]/ {k = (tolower($0) ~ /auto-merge|codex-judged paths|adversarial paths|human-merge paths|human-only paths|guard paths|stories in flight|\*\*merge:\*\*/); b = 0; if (k) print; next}
                 /^[[:space:]]*$/ {b = 1; if (k) print; next} b && /^[^[:space:]]/ {k = 0} {b = 0} k'; }
               [ "$(guarded <<<"$ob")" = "$(guarded <<<"$nb")" ] || red "$1 changes a line of a Team settings entry that only a card may change (a key's continuation lines count)"
             }
@@ -433,7 +458,7 @@ jobs:
               [ "$s2" = ahead ] || [ "$s2" = identical ] || refuse "the new pin ${new:0:7} is not on $up $upb ($s2)"
             fi
             # 4. the Judge approved this head: an approving review file (where the repo has .team/), posted as a review on the head by the owner or AGENT_ACCOUNT
-            if [ -z "$home" ]; then
+            if [ "$class" != codexj ] && [ -z "$home" ]; then
               ok=""
               for f in $(awk -F'\t' '$1 != "removed" && $2 ~ /^\.team\/reviews\/[^\/]+\.md$/ && $2 !~ /\.response\.md$/ {print $2}' <<<"$files"); do
                 review=$(b64 "$f" "$head") || { echo "could not read $f"; exit 1; }
@@ -443,19 +468,21 @@ jobs:
             fi
             reviews=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq '.[] | [.user.login, (.commit_id // ""), ((.body // "") | test("'"$FIND"'") | tostring), .state,
               ((.body // "") | test("(^|\\n)verdict:[ \\t]*approve[ \\t]*(\\r?\\n|$)") | tostring)] | @tsv') || { echo "could not list reviews"; exit 1; }
-            # the latest review on the head by the owner or AGENT_ACCOUNT carries the verdict: its body holds the line `verdict: approve`
-            last=$(awk -F'\t' -v h="$head" -v o="$OWNER" -v a="${AGENT_ACCOUNT:-}" '$2 == h && ($1 == o || (a != "" && $1 == a)) {l = $4 "\t" $5} END {print l}' <<<"$reviews")
-            [ -n "$last" ] || later "the review is not posted on $head by $OWNER${AGENT_ACCOUNT:+ or $AGENT_ACCOUNT}"
-            [ "$last" = "COMMENTED"$'\t'"true" ] || [ "$last" = "APPROVED"$'\t'"true" ] || later "the latest review on $head by $OWNER${AGENT_ACCOUNT:+ or $AGENT_ACCOUNT} does not say 'verdict: approve'"
-            # 4b. a pause on the default branch stops the rules class (never a release bump, never a tightening)
-            if [ "$class" = rules ] && has "$PAUSE" "$defb"; then
+            if [ "$class" != codexj ]; then
+              # the latest review on the head by the owner or AGENT_ACCOUNT carries the verdict: its body holds the line `verdict: approve`
+              last=$(awk -F'\t' -v h="$head" -v o="$OWNER" -v a="${AGENT_ACCOUNT:-}" '$2 == h && ($1 == o || (a != "" && $1 == a)) {l = $4 "\t" $5} END {print l}' <<<"$reviews")
+              [ -n "$last" ] || later "the review is not posted on $head by $OWNER${AGENT_ACCOUNT:+ or $AGENT_ACCOUNT}"
+              [ "$last" = "COMMENTED"$'\t'"true" ] || [ "$last" = "APPROVED"$'\t'"true" ] || later "the latest review on $head by $OWNER${AGENT_ACCOUNT:+ or $AGENT_ACCOUNT} does not say 'verdict: approve'"
+            fi
+            # 4b. a pause on the default branch stops rules and codex-judged (never a release bump, never a tightening)
+            if [[ $class == rules || $class == codexj ]] && has "$PAUSE" "$defb"; then
               pp=$(b64 "$PAUSE" "$defb") || { echo "could not read $PAUSE on $defb"; exit 1; }
               pu=$(until_of <<<"$pp")
               [ -n "$pu" ] || red "rule changes are paused: $PAUSE on $defb has no readable 'until: YYYY-MM-DD'"
               [[ $pu < $(date -u +%F) ]] || red "rule changes are paused until $pu: $(sed -n 's/^reason:[[:space:]]*//p' <<<"$pp" | head -n 1 | cut -c1-200)"
             fi
             # 5. Codex finished a review of the last commit outside .team/reviews/** with no P0/P1 or M/S (a tightening needs none)
-            if [ "$class" = release ] || [ "$class" = rules ]; then
+            if [[ $class == release || $class == rules || $class == codexj ]]; then
             code=""
             # the whole list or nothing: a page that fails partway must not leave out the latest commits (Codex M8 on #36)
             shas=$(gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq '.[].sha') || { echo "could not list the PR's commits"; exit 1; }
@@ -533,7 +560,7 @@ jobs:
             for wf in ${AFTER_MERGE_WORKFLOWS:-}; do
               gh api -X POST "repos/$REPO/actions/workflows/$wf/dispatches" -f ref="$defb" >/dev/null 2>&1 || echo "could not dispatch $wf"
             done
-            case "$class" in release) what='release bump' ;; rules) what='rules, green' ;; *) what='rules, tightening' ;; esac
+            case "$class" in release) what='release bump' ;; rules) what='rules, green' ;; codexj) what='codex-judged' ;; *) what='rules, tightening' ;; esac
             gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="Merged by agent-team-merge ($what): head $head" >/dev/null || true
           }
           rc=0
