@@ -669,6 +669,150 @@ echo fixonly > "$ST/mode"; : > "$ST/instdir"; tick
 check "install in a fix run: in a throwaway snapshot of main, then moved over and removed" 'tail -1 $ST/instdir | grep -q "\.inst$" && last_comment | head -1 | grep -qx "codex-cli: done" && ! git --git-dir="$REMOTE/o/r.git" show feat/001-x:node_modules/m >/dev/null 2>&1 && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ]'
 seed_undo
 
+# AR: container mode. A fake docker records every call, then runs the command the way the container would: in the
+# directory mounted at /work, with HOME's .codex being the mounted codex-home, and an environment of only what -e gave.
+cat > "$T/docker.fake" <<'D'
+#!/usr/bin/env bash
+set -u
+{ printf 'docker'; printf ' %s' "$@"; echo; } >> "$ST/docker"
+env > "$ST/docker_client_env"
+case "$1" in
+  info) [ ! -f "$ST/docker_down" ] || exit 1; exit 0 ;;
+  build) [ ! -f "$ST/docker_nobuild" ] || exit 1; exit 0 ;;
+  image) echo "sha256:$(printf '%064d' 7)"; exit 0 ;;
+  run) shift ;;
+  *) exit 0 ;;
+esac
+work=""; chome=""; detached=0; envs=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rm|--init|-i) shift ;;
+    -d) detached=1; shift ;;
+    -e) envs+=("$2"); shift 2 ;;
+    -v) src="${2%%:*}"; dst="${2#*:}"
+        case "$dst" in /work) work="$src" ;; /home/codex/.codex) chome="$src" ;; /proxy:ro) cp "$src"/* "$ST/" ;; esac
+        shift 2 ;;
+    -*) shift 2 ;;
+    *) break ;;
+  esac
+done
+shift   # the image
+[ "$detached" = 0 ] || exit 0
+bh="$ST/boxhome.$$"; mkdir -p "$bh"
+if [ -n "$chome" ]; then ln -s "$chome" "$bh/.codex"; fi
+args=(); for a in "$@"; do case "$a" in /home/codex/.codex/*) a="$chome/${a#/home/codex/.codex/}" ;; esac; args+=("$a"); done
+cd "$work" || exit 125
+exec env -i PATH="$PATH" ST="$ST" FAKE_TOKEN="$FAKE_TOKEN" HOME="$bh" IN_BOX=1 ${envs[@]+"${envs[@]}"} "${args[@]}"
+D
+chmod +x "$T/docker.fake"
+box_on() { cp "$T/docker.fake" "$T/bin/docker"; printf 'CODEX_CONTAINER=1\nCODEX_IMAGE=sha256:feed\n' >> "$CONF"; echo AUTH > "$T/home/.codex/auth.json"; }
+box_off() { sed -i.bak -e '/^CODEX_CONTAINER/d' -e '/^CODEX_IMAGE/d' -e '/^CODEX_EGRESS/d' "$CONF"; }
+runs() { grep "^docker run" "$ST/docker"; }
+cat >> "$T/bin/codex" <<'C'
+case "$mode" in
+  linkout) echo hi > hello.txt; ln -s /etc/passwd out; printf 'Hinder: inga\n' > "$last" ;;
+  linkup)  echo hi > hello.txt; mkdir -p d; ln -s ../../x d/up; printf 'Hinder: inga\n' > "$last" ;;
+  linkin)  mkdir -p d; ln -s ../hello.txt d/in; echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
+  linkvia) echo hi > hello.txt; mkdir -p a; ln -s .. a/up; ln -s a/up/../outside out; printf 'Hinder: inga\n' > "$last" ;;
+  linkloop) echo hi > hello.txt; ln -s l2/x l1; ln -s l1/y l2; printf 'Hinder: inga\n' > "$last" ;;
+  lastlink) echo hi > hello.txt; echo "HOSTSECRET" > "$ST/hostsecret"; printf 'Hinder: inga\n' >> "$ST/hostsecret"; rm -f "$last"; ln -s "$ST/hostsecret" "$last" ;;
+  sessonly) mkdir -p "$(dirname "$sess")"; n=0; while [ "$n" -lt 8 ]; do echo x >> "$sess"; sleep 1; n=$((n+1)); done; echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
+  dotgit)  echo hi > hello.txt; mkdir -p sub/.git; printf 'Hinder: inga\n' > "$last" ;;
+esac
+C
+
+# with docker on the PATH but CODEX_CONTAINER off, nothing changes: Codex on the host, in its sandbox
+cp "$T/docker.fake" "$T/bin/docker"; reset ok; tick
+check "container off: codex exec -s workspace-write on the host, docker never called" 'grep -q -- " -s workspace-write " $ST/codex_args && [ ! -e $ST/docker ] && ! grep -q "^IN_BOX=" $ST/codex_env && last_comment | head -1 | grep -qx "codex-cli: done"'
+
+box_on
+seed_line '- **Install:** `echo "install in $PWD" >> "$ST/order"`'; reset ok; GH_TOKEN=t1 GITHUB_TOKEN=t2 tick
+check "container: done, branch pushed with Codex's file, Test before commit green" 'last_comment | head -1 | grep -qx "codex-cli: done" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi && last_comment | grep -qF "Test before commit: green"'
+check "container: Codex ran inside, with full access there and no sandbox flag of the host's" 'grep -q "^IN_BOX=1$" $ST/codex_env && grep -q -- "exec -m gpt-6.3-astra -s danger-full-access --skip-git-repo-check -o " $ST/codex_args && ! grep -q workspace-write $ST/docker'
+check "container: every run is non-root, without capabilities or new privileges, limited, the image by id and never pulled" '[ "$(runs | wc -l)" = 2 ] && [ "$(runs | grep -c -- "--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --memory 8g --cpus 4 --pids-limit 4096 .* sha256:feed ")" = 2 ] && [ "$(runs | grep -c -- "--pull never")" = 2 ]'
+check "container: no -e, no token, no Keychain, no config and no home folder in any docker call" '! grep -q -- " -e " $ST/docker && ! sed "s/ sha256:feed .*//" $ST/docker | grep -qE "GH_TOKEN|GITHUB_TOKEN|Keychain|\.config|find-generic-password" && ! grep -qF "$FAKE_TOKEN" $ST/docker && ! grep -q -- "-v $T/home" $ST/docker && ! grep -Eq "^(GH_|GITHUB_)(ENTERPRISE_)?TOKEN=" $ST/docker_client_env'
+check "container: the only mounts are the run's tree, its codex-home and a read-only copy of auth.json; the gates get the tree alone" '[ "$(runs | grep "codex exec" | grep -o -- " -v [^ ]*" | wc -l)" = 3 ] && runs | grep "codex exec" | grep -q -- "-v $T/work/wt/[^ /]*\.box/auth\.json:/home/codex/\.codex/auth\.json:ro" && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | wc -l)" = 1 ] && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | grep -c -v -- "-v $T/work/wt/[^ /]*\.box/[a-z.0-9]*:/work$")" = 0 ] && [ "$(grep -o -- " -v [^ ]*" $ST/docker | grep -c -v "^ -v $T/work/wt/")" = 0 ]'
+check "container: install then Codex in one container, then install and the gate in one container on a fresh export of the commit" '[ "$(sed -e "s#$T/work/wt/[^/]*\.box/##" $ST/order)" = "$(printf "install in tree\ncodex\ninstall in gate.1")" ] && runs | sed -n 1p | grep -q "codex exec" && runs | sed -n 2p | grep -q "gate\.1:/work .* test -f hello.txt"'
+check "container: the run's directory, the sign-in copy and the worktree are gone; the token is in no log" '[ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && ! grep -rqF "$FAKE_TOKEN" $T/work $T/out $T/err && grep -q "^docker ps -aq --filter name=cli-" $ST/docker'
+seed_undo
+
+reset red; tick
+check "container, test red: the gate ran in the container, the host pushed the branch" 'last_comment | grep -qx "Reason: test red" && remote_has feat/001-x && runs | grep -v "codex exec" | grep -q "test -f hello.txt"'
+reset token; tick
+check "container: the push guard still runs on the host and stops a token in the diff" 'last_comment | grep -q "^Reason: guard: the diff contains a GitHub token" && ! remote_has feat/001-x'
+reset linkout; tick
+check "container: a new symlink to an absolute path is refused, nothing pushed" 'last_comment | grep -q "^Reason: guard: the symlink out points outside the repo" && ! remote_has feat/001-x'
+reset linkup; tick
+check "container: a new symlink that climbs out of the repo is refused" 'last_comment | grep -q "^Reason: guard: the symlink d/up points outside the repo" && ! remote_has feat/001-x'
+reset linkin; tick
+check "container: a symlink that stays inside the repo is pushed as a link" 'last_comment | head -1 | grep -qx "codex-cli: done" && git --git-dir="$REMOTE/o/r.git" ls-tree feat/001-x d/in | grep -q "^120000 "'
+reset linkvia; tick
+check "container: a symlink that leaves the repo through another symlink is refused" 'last_comment | grep -q "^Reason: guard: the symlink out points outside the repo" && ! remote_has feat/001-x'
+reset linkloop; tick
+check "container: symlinks that never settle are refused" 'last_comment | grep -q "^Reason: guard: the symlink .* points outside the repo" && ! remote_has feat/001-x'
+reset lastlink; tick
+check "container: a last message that is a symlink is not read on the host" 'last_comment | grep -q "^Reason: no Hinder line" && ! bodies | grep -q HOSTSECRET && ! grep -rq HOSTSECRET $T/work'
+reset dotgit; tick
+check "container: a .git entry made in the tree is refused before git reads it" 'last_comment | grep -q "^Reason: guard: the container left a .git entry in the tree" && ! remote_has feat/001-x'
+
+# the gate rewrites a tracked file: seen on the gate's export, bounced, the commit kept
+reset ok; rm -rf "$T/fmt"; git clone -q "$REMOTE/o/r.git" "$T/fmt"
+printf -- '- **Test before commit:** `test -f hello.txt && echo formatted > hello.txt`\n' > "$T/fmt/AGENTS.md"
+git -C "$T/fmt" -c user.name=t -c user.email=t@t commit -qam "fmt gate" && git -C "$T/fmt" push -q origin main
+tick
+check "container: a gate that rewrites a tracked file is bounced" 'last_comment | grep -q "^Reason: Test before commit changed tracked files" && last_comment | grep -q "hello.txt" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi'
+
+# what the install leaves outside /work (pip --user, a module cache) is there for Codex and for the gate: same container
+reset ok; rm -rf "$T/fmt"; git clone -q "$REMOTE/o/r.git" "$T/fmt"
+printf -- '- **Test before commit:** `test -f hello.txt && test -f "$HOME/dep"`\n- **Install:** `echo dep > "$HOME/dep"`\n' > "$T/fmt/AGENTS.md"
+git -C "$T/fmt" -c user.name=t -c user.email=t@t commit -qam "home install" && git -C "$T/fmt" push -q origin main
+tick
+check "container: an install that writes outside /work still serves the gate" 'last_comment | head -1 | grep -qx "codex-cli: done" && last_comment | grep -qF "Test before commit: green"'
+reset ok; rm -rf "$T/fmt"; git clone -q "$REMOTE/o/r.git" "$T/fmt"
+printf -- '- **Test before commit:** `test -f hello.txt`\n- **Install:** `echo no registry >&2; exit 3`\n' > "$T/fmt/AGENTS.md"
+git -C "$T/fmt" -c user.name=t -c user.email=t@t commit -qam "bad install" && git -C "$T/fmt" push -q origin main
+tick
+check "container: a failing install is bounced as install failed with its output, Codex never called" 'last_comment | grep -q "^Reason: install failed" && last_comment | grep -q "no registry" && [ ! -e $ST/codex_args ] && ! remote_has feat/001-x'
+
+# Docker down, no sign-in file, a stalled run
+reset ok; touch "$ST/docker_down"; tick
+check "container: Docker not answering is bounced as container host down, Codex never called" 'last_comment | grep -q "^Reason: container host down" && [ ! -e $ST/codex_args ] && ! runs >/dev/null'
+reset ok; mv "$T/home/.codex/auth.json" "$T/auth.away"; tick; mv "$T/auth.away" "$T/home/.codex/auth.json"
+check "container: no Codex sign-in file is a bounce that says so" 'last_comment | grep -q "^Reason: container: no Codex sign-in file" && [ ! -e $ST/codex_args ]'
+reset sessonly; tick
+check "container: session files are the container's and are not what the stall watch reads" 'last_comment | grep -q "^Reason: stalled"'
+reset stall; tick
+check "container: a stalled run is stopped by removing its container" 'last_comment | grep -q "^Reason: stalled" && grep -q "^docker rm -f cli-[0-9TZ-]*$" $ST/docker && ! pgrep -f "sleep 30" >/dev/null'
+
+# an egress allowlist: an internal network, the proxy sidecar, and only the proxy's address in the environment
+echo 'CODEX_EGRESS="registry.npmjs.org openai.com"' >> "$CONF"; reset ok; tick
+check "egress list: internal network, sidecar on it and on the bridge, removed afterwards" 'grep -q "^docker network create --internal cli-[^ ]*-net$" $ST/docker && grep -q "^docker run -d .*--cap-drop ALL .*--network cli-[^ ]*-net -v [^ ]*/proxy:/proxy:ro sha256:feed tinyproxy -d -c /proxy/tinyproxy.conf$" $ST/docker && grep -q "^docker network connect bridge cli-[^ ]*-proxy$" $ST/docker && grep -q "^docker network rm cli-[^ ]*-net$" $ST/docker'
+check "egress list: every container is on the internal network and gets only the proxy variables" '[ "$(runs | grep -v " -d " | grep -c -- "--network cli-[^ ]*-net ")" = "$(runs | grep -vc " -d ")" ] && [ "$(grep -o -- " -e [A-Za-z_]*=" $ST/docker | sort -u | tr -d "\n")" = " -e HTTPS_PROXY= -e HTTP_PROXY= -e NO_PROXY= -e http_proxy= -e https_proxy= -e no_proxy=" ] && last_comment | head -1 | grep -qx "codex-cli: done"'
+check "egress list: the filter lets the listed domains and their subdomains through, nothing else" '[ "$(cat $ST/filter)" = "$(printf "(^|\\\\.)registry\\\\.npmjs\\\\.org\$\n(^|\\\\.)openai\\\\.com\$")" ] && grep -qx "FilterDefaultDeny Yes" $ST/tinyproxy.conf'
+sed -i.bak '/^CODEX_EGRESS/d' "$CONF"
+
+# the dry run prints the docker lines; bad container settings stop the poller before it touches anything
+reset ok; tick --dry-run --container
+check "dry-run --container: prints the docker run lines and still names the order, posts nothing" 'grep -q "^docker run --rm .*--user 1000:1000 --cap-drop ALL .* sha256:feed codex exec -m gpt-6.3-astra -s danger-full-access" $T/out && grep -q "bash -c" $T/out && grep -q "Egress: open" $T/out && grep -q "would take build order 1001" $T/err && ! grep -q "^POST" $ST/calls'
+tick --container
+check "--container without --dry-run: usage" '[ "$(cat $T/rc)" = 2 ]'
+echo 'CODEX_CONTAINER_USER=0:0' >> "$CONF"; : > "$ST/calls"; tick
+check "container user root: refused, no call" '[ "$(cat $T/rc)" = 2 ] && grep -q "CODEX_CONTAINER_USER" $T/err && [ ! -s $ST/calls ]'
+sed -i.bak '/^CODEX_CONTAINER_USER/d' "$CONF"; echo 'CODEX_CONTAINER_LIMITS="--memory 8g --privileged"' >> "$CONF"; tick
+check "a docker flag smuggled into the limits: refused" '[ "$(cat $T/rc)" = 2 ] && grep -q "CODEX_CONTAINER_LIMITS" $T/err'
+sed -i.bak '/^CODEX_CONTAINER_LIMITS/d' "$CONF"; sed -i.bak 's/^CODEX_IMAGE=.*/CODEX_IMAGE=/' "$CONF"; tick
+check "container on without an image: refused" '[ "$(cat $T/rc)" = 2 ] && grep -q "CODEX_IMAGE" $T/err'
+box_off
+
+# the installer's --container: builds, pins the image id, turns the mode on; a second run leaves one line of each
+mkdir -p "$T/home/.config/agent-team"; printf 'ENABLED=1\nWORK_DIR=%s/work\nCODEX_CONTAINER=0\nCODEX_IMAGE=\n' "$T" > "$T/home/.config/agent-team/codex-cli.env"
+: > "$ST/docker"
+(cd "$T" && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --container > "$T/instc" 2>&1 && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --container >> "$T/instc" 2>&1); irc=$?
+check "installer --container: docker build of assets/codex-cli, then the image id and CODEX_CONTAINER=1 once each in the config" '[ "$irc" = 0 ] && grep -q "^docker build --pull -t agent-team-codex-cli:latest --build-arg CODEX_VERSION=[^ ]* $SKILL/assets/codex-cli$" $ST/docker && [ "$(grep -c "^CODEX_CONTAINER=1$" $T/home/.config/agent-team/codex-cli.env)" = 1 ] && [ "$(grep -c "^CODEX_IMAGE=sha256:[0-9a-f]\{64\}$" $T/home/.config/agent-team/codex-cli.env)" = 1 ] && grep -qx "ENABLED=1" $T/home/.config/agent-team/codex-cli.env'
+touch "$ST/docker_nobuild"; (cd "$T" && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --container > "$T/instc" 2>&1); irc=$?
+check "installer --container, build fails: prints the one docker build line to run by hand" '[ "$irc" = 1 ] && grep -q "^  docker build --pull -t agent-team-codex-cli:latest .*assets/codex-cli$" $T/instc'
+check "the image: Node 22, Go, Python 3, git, jq and chromium; no gh, no sudo, not root" 'D="$SKILL/assets/codex-cli/Dockerfile"; grep -q "^FROM node:22" $D && grep -q "go.dev/dl" $D && grep -qw python3 $D && grep -qw jq $D && grep -qw chromium $D && grep -q "^USER codex$" $D && ! grep -v "^#" $D | grep -qwE "gh|sudo"'
+
 echo
 [ "$fail" = 0 ] && echo "all $n passed" || echo "FAILED"
 exit "$fail"
