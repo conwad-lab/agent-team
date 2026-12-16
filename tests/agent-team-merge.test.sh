@@ -231,6 +231,10 @@ amerged() { grep -q "^api -X PUT repos/o/r/pulls/7/merge -f sha=$H -f merge_meth
 asaid() { grep -q -- "$1" "$A/calls"; }
 quiet() { ! grep -q 'issues/7/comments -f body' "$A/calls"; }
 
+tree() { # $1 dir ("" = root)  $2 name  $3 mode: the Git tree of that directory at the head
+  local ref=$H; [ -z "$1" ] || ref=$H:$1
+  put "repos/o/r/git/trees/$ref" "{\"truncated\":false,\"tree\":[{\"path\":\"$2\",\"mode\":\"$3\"}]}"
+}
 # Codex judges a listed diff without a Judge file or posted verdict.
 light() {
   asetup
@@ -245,8 +249,7 @@ light() {
   put repos/o/r/pulls/7/reviews '[]'
   put "repos/o/r/commits/$H" '{"files":[{"filename":"queue.md"}]}'
   sed -i 's/2222222/1111111/g' "$A/repos~o~r~issues~7~comments"
-  put "repos/o/r/contents/content/alt%20text.md?ref=$H" '{"type":"file"}'
-  put "repos/o/r/contents/queue.md?ref=$H" '{"type":"file"}'
+  tree content "alt text.md" 100644; tree "" queue.md 100644
 }
 light_refused() {
   arun
@@ -263,13 +266,14 @@ light; put repos/o/r/pulls/7/files '[{"status":"renamed","filename":"queue.md","
 for path in .github/workflows/test.yml .claude/settings.json .team/reviews/a.md REVIEW.md content/guard/a content/legal/a content/pay/a content/auth/a; do
   light codex-judged '`*`'
   put repos/o/r/pulls/7/files "[{\"status\":\"modified\",\"filename\":\"$path\"}]"
-  put "repos/o/r/contents/$path?ref=$H" '{"type":"file"}'
+  tree "$(dirname "$path" | sed 's/^\.$//')" "${path##*/}" 100644
   light_refused "$path is"
 done
 # a symlink or a wall root named as a light path (Codex M1 on #73)
 light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":".claude"}]'; light_refused ".claude is a wall"
-light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":"content/link"}]'; put "repos/o/r/contents/content/link?ref=$H" '{"type":"symlink"}'; light_refused "content/link is a symlink, not a regular file"
-light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":"content/x"}]'; light_refused "could not read the type of content/x"
+light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":"content/link"}]'; tree content link 120000; light_refused "content/link has Git mode 120000, not a regular file"
+light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":"other/x"}]'; light_refused "could not read the Git tree of other at the head"
+light codex-judged '`*`'; put repos/o/r/pulls/7/files '[{"status":"added","filename":"content/x"}]'; light_refused "content/x has Git mode unknown, not a regular file"
 light; put "repos/o/r/commits/$H/check-runs?per_page=100" '{"check_runs":[{"id":5,"name":"CI","status":"completed","conclusion":"failure"}]}'; light_refused "check CI is failure"
 light; sed -i 's/Codex Review/P0/' "$A/repos~o~r~issues~7~comments"; light_refused "Codex left a P0"
 light; put repos/o/r/issues/7/comments '[]'; arun

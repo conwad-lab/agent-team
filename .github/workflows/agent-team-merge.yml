@@ -343,11 +343,15 @@ jobs:
                           if [[ $g == $p ]] || [[ $p == */ && $g == "$p"* ]] || [[ $g == "$p"/* ]]; then refuse "$g is on $key ($p)"; fi
                         done <<<"$(globs <<<"$line")"
                       done
-                      # a symlink (or submodule) can bring a wall in under a light name: only regular files pass
+                      # a symlink (or submodule) can bring a wall in under a light name: only Git mode 100644 or 100755 passes
+                      # (the Contents API follows a symlink to a file and says `file`, so the tree entry is read instead)
                       if [ "$g" = "$f" ] && [ "$st" != removed ]; then
-                        enc=$(jq -rn --arg p "$g" '$p | split("/") | map(@uri) | join("/")')
-                        ty=$(gh api "repos/$REPO/contents/$enc?ref=$head" --jq .type 2>&1) || refuse "could not read the type of $g at the head"
-                        [ "$ty" = file ] || refuse "$g is a $ty, not a regular file"
+                        dir=$(dirname "$g"); base=${g##*/}; tref=$head
+                        [ "$dir" = . ] || tref="$head:$(jq -rn --arg p "$dir" '$p | split("/") | map(@uri) | join("/")')"
+                        tj=$(gh api "repos/$REPO/git/trees/$tref") || refuse "could not read the Git tree of $dir at the head"
+                        [ "$(jq -r '.truncated // false' <<<"$tj")" = false ] || refuse "the Git tree of $dir is too large to read whole"
+                        mode=$(jq -r --arg n "$base" '[.tree[] | select(.path == $n) | .mode] | first // empty' <<<"$tj")
+                        case "$mode" in 100644|100755) ;; *) refuse "$g has Git mode ${mode:-unknown}, not a regular file" ;; esac
                       fi
                     elif [ -n "$home" ]; then
                       case "$g" in
