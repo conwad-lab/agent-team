@@ -8,25 +8,25 @@
 |---|---|---|
 | **Coordinator** (PO + Architect) | backlog, plans, `ORDER.md`, `.team/PAPERCUTS.md` status and Retro lines, by board PRs; starts threads | code, reviews, merging |
 | **Builder** (Coder): a thread per story | code and tests (Codex's with `builder: codex`), the PR, the response file | the rulebook (unless a `Rulebook story.`), scope, review files, merging |
-| **Codex** (Attacker) | reviews, plan attacks | a verdict |
-| **Judge** (Reviewer): a thread per PR, without the planning context | the review file, PR comments, the merge request | code |
+| **Codex** (Attacker) | reviews, plan attacks | a verdict except under [W8] |
+| **Judge** (Reviewer): without planning context | the review file, PR comments, the merge request | code |
 | Human | outcome rows, card answers | — |
 
-Claude builds and judges, Codex attacks: two model families in every loop. [T1] The plan's **Estimate** names the builder: `codex-cli` where the host poller lists the repo, else `codex` with a Codex environment; `claude` only for a `Rulebook story.`, a data change, a design choice the plan cannot settle, or Team settings' `builder: claude` with a reason; an ORDER row wins. Its `model:` (ids in the project's model map) is the Builder thread's, `light` when Codex builds; the Judge runs standard, strongest on adversarial or human-merge risk. [T2]
+Claude judges except under [W8]. Codex attacks. [T1] The plan's **Estimate** names the builder: `codex-cli` where the host poller lists the repo, else `codex` with a Codex environment; `claude` only for a `Rulebook story.`, a data change, a design choice the plan cannot settle, or Team settings' `builder: claude` with a reason; an ORDER row wins. Its `model:` (ids in the project's model map) is the Builder thread's, `light` when Codex builds; the Judge runs standard, strongest on adversarial or human-merge risk. [T2]
 
 ## Flow
 
 1. **PO.** The Coordinator takes the next row under **Kö**. An outcome row gets the stories that serve it, the first written, the rest named in its Log. A story has a filled-in `## Signal`. [F1]
 2. **Architect.** Read the code, run the **Baseline**, write the plan. Too big → `verdict: needs-split`; split it as PO. [F2]
-3. **Start the Builder** with only the repo, the story and plan paths, and "follow `team/READING.md` § cloud builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings: default 1, at most 2; 2 needs `SETUP.md` step 9). A second story starts only when (a) its plan's Files plus **Coder extras** share no path with the one in flight (`.team/PAPERCUTS.md` excepted: append-only, a conflict keeps both sides), (b) in a product repo, neither is a `Rulebook story.`, (c) neither carries a data change, (d) the repo's open-PR cap allows it, a story without a PR counting as one and board PRs never, (e) `bin/watch` showed no `codex-quota` stall in 24 hours. When one merges, the other's Builder merges main in, runs **Test before commit** and requests a Codex round. A story is in flight until its PR is merged or closed, escalated or not. [F4]
+3. **Start the Builder** with only the repo, the story and plan paths, and "follow `team/READING.md` § cloud builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings: default 1, at most 2; see `SETUP.md` step 9). Apply its conditions before starting a second story and when either merges. [F4]
 3a. **Plan attack** when the plan's Files touch **Adversarial paths** or **Human-merge paths**, or for a `Rulebook story.`: Codex attacks the plan first (§ Builder 0). The Coordinator answers each M and S on its own line under the plan's `## Plan attack` (`changed in plan` or `disputed — <reason>`) and says go. [F5]
-4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `team/READING.md` § cloud judge". [F6]
+4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `team/READING.md` § cloud judge". [F6] Under `Auto-merge: codex-judged` (`SETUP.md` § Walls in full), the Coordinator skips the Judge and marks eligible **Codex-judged paths** PRs ready once the Builder's Outcome holds and Codex's review is clean. [W8]
 5. **Judge** rules: `request-changes` wakes the Builder; `approve` → merge or card (§ Judge 5); `escalate` → the Coordinator writes the Operatör line and puts the dispute to the human. [F7]
 6. **After merge** the Coordinator checks the `## Signal` by the next routine run and logs one line: seen, not seen, or not yet measurable. A PR closed unmerged gets a Log line with the reason. [F8]
 
 ## Builder
 
-A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bounced` or `blocked`; no `started` in 15 minutes or no outcome in the hour ([K6]); a fix order or Codex finding to answer; a [T2] `claude` reason. On `done` the Coordinator posts `@codex review` and, on a clean head, marks the PR ready, then starts the Judge once step 5 holds. [B15]
+A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bounced` or `blocked`; no `started` in 15 minutes or no outcome in the hour ([K6]); a fix order or Codex finding to answer; a [T2] `claude` reason. From `done` until Judge handoff or merge/closure the Coordinator watches the PR, sets a one-hour reminder after each review request and ready, posts `@codex review` and, on a clean head, marks the PR ready, then follows Flow 4 once step 5 holds. [B15]
 
 0. **Plan attack** (§ Flow 3a): post it from `templates/codex.md` on the story's issue `NNN: <story title>`, message the Coordinator `NNN plan attack: <n> findings, <link>`, and build when `## Plan attack` answers every M and S and the Coordinator says go. An error: ask once more; a second failure or no answer in an hour: tell the Coordinator, who notes it under `## Plan attack`; build the plan as it stands. Never edit the plan. [B1]
 1. Branch `feat/NNN-slug` from main, push it at once. Read story, plan, `AGENTS.md`, `team/READING.md` § cloud builder. [B2]
@@ -35,15 +35,17 @@ A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bou
 2a. **Parts.** A plan with `## Parts`: start all parts at once as subagents and take each in only after `bin/part-check` passes (`team/PARTS.md`). [B14]
 3. **Request Codex.** Post `@codex review` when the PR opens and after every code push, with the round's focus (on a data change, plus § Data changes 3). [B5] On **Adversarial paths** the first round also gets the four angle comments in `templates/codex.md`. [B6] Retry a failed review once (a usage-limit reply is one, never a finished review); one that fails twice, or has not finished an hour after the request, goes in the response file, and going on without Codex is Team settings' call, except for data (§ Data changes 5) and the quota: that head waits (§ Human approval). [B7]
 4. **Answer every Codex P0/P1 and M/S** in `.team/reviews/NNN-slug.response.md` (`templates/response.md`; its **Outcome** filled before the Judge request). Codex attacks; it is no authority. Never change code only to silence a finding. [B8]
-5. **Stop the rounds** when, on the current head, every requested review has finished (a review or 👍; 👀 means wait) with no new P0/P1 or Must fix and every finding is answered, or after three rounds (say so). [B9] Mark the PR ready (`gh pr ready`, or the REST route a GraphQL 403 names); a failing check is fixed with one Codex round. [B10] Message the Coordinator `NNN ready for judge: PR #<n>, <rounds> Codex rounds, <open disputes or "no open disputes">` only when, on the head after ready, the first stop condition holds and every required check is **green**. [B11]
+5. **Stop the rounds** when, on the current head, every requested review has finished (a review or 👍; 👀 means wait) with no new P0/P1 or Must fix and every finding is answered, or after three rounds (say so). [B9] Except under Flow 4’s Codex-judged route, mark the PR ready (`gh pr ready`, or the REST route a GraphQL 403 names); a failing check is fixed with one Codex round. [B10] Message the Coordinator `NNN ready for judge: PR #<n>, <rounds> Codex rounds, <open disputes or "no open disputes">` only when, on the head after ready, the first stop condition holds and every required check is **green**. [B11]
    **Green**: ran after ready and passed; `skipped` is not, except a change-classifier skip as `SETUP.md` § Walls in full (Green) says, binding as if it stood here. [B12]
 6. **On `request-changes`:** answer every Judge M and S, fix, push, request one Codex round, and message the Coordinator when step 5 holds again. [B13]
 
 ## Judge
 
-0. **Board PRs** (`board:`): no review file, no Codex wait. List the head's paths as § Walls says; all board files and checks passing → comment `Board PR, paths checked, head <sha>` with the line `agent-team-merge: <sha>` (re-check if the head moves); else close it with one comment and tell the Coordinator. Whatever `merge:` or the path lists say. [J1]
+Skip the Judge under [W8] (including board PRs, except refusals and samples) when every path including rename sources matches **Codex-judged paths**, none hits Guard, Human-merge, Human-only, Adversarial or other walls, and the PR is neither a data change nor a `Rulebook story.`
+
+0. **Board PRs** (`board:`): no review file, no Codex wait. List the head's paths as § Walls says; all board files and checks passing → comment `Board PR, paths checked, head <sha>` with the line `agent-team-merge: <sha>` (re-check if the head moves); else close it with one comment and tell the Coordinator. Outside [W8] this overrides `merge:` and path lists. [J1]
 1. `gh pr checkout <n>`. Read story, plan, `AGENTS.md`, `team/READING.md` § cloud judge and Team settings' Review checks file (overrides the list). [J2]
-2. Run **Test before commit** and what Team settings names. A required check on the head that is not green (§ Builder 5) is a Must fix. Every acceptance criterion gets evidence in the review file's Evidence table; one not shown is a Must fix, or an Operatör line if only the human can show it. Data change: check § Data changes 1, with the fact angle (3) in that review. `Rulebook story.`: check § Rulebook changes. [J3]
+2. Run **Test before commit** and Team settings checks. Required head checks failing § Builder 5 are Must fixes. Document each criterion in the Evidence table. Missing evidence means Must fix (human-only proof → Operatör line). Check § Data changes 1 including fact angle (3) and § Rulebook changes when applicable. [J3]
 3. **Rule on Codex**: each answered finding and each Builder dispute is `valid — fixed`, `valid — still open` (your Must fix) or `not valid — <reason>`. Then attack what Codex did not cover; on a Codex-built PR, read the whole diff. [J4]
 4. Write `.team/reviews/NNN-slug.md` from the template, commit it to the PR branch, push, post it with `gh pr review <n> --comment`. [J5]
 5. **On approve**. Pin the head you reviewed; wait for pending checks, never hand a PR to the human for them; send a failing check or a conflict back as the one Must fix. [J6]
@@ -98,7 +100,7 @@ One scheduled routine per project, daily. Its first run each week reads the **Si
 
 **Memory**, in that first run after the retro, follows `team/MEMORY-UPKEEP.md`. [R9]
 
-**Sample**, in that first run: the week's green rule merges are re-judged without planning context, and a Must fix there, a revert or the human's "pausa automerge" pauses the class for 14 days (`SETUP.md` § Walls in full, Sample and pause). The digest lists them. [R13]
+**Sample** green rule and `(codex-judged)` merges weekly per `SETUP.md` § Walls in full, Sample and pause (first digest, 14-day pause). [R13]
 
 ## What reaches the human
 
@@ -106,7 +108,9 @@ One digest per active day, none on quiet days: merges (on agreement with a link,
 
 ## Quota
 
-- Only Builder and Judge watch a PR (a Builder-less `codex-cli` PR: the Coordinator, from `done` to the Judge, with an hour reminder after each `@codex review` and ready), each its own until merged, closed or escalated, waking on PR events and messages and never re-pinging a commit beyond the one retry or the routine's one a run on a `codex-quota` head. An `@codex` task or CLI order wakes nobody: whoever posts it (a `codex-cli` order: the Coordinator) sets two reminders, at about 15 minutes and the hour. [Q1]
+- Builder and Judge watch their PR until merged, closed or escalated, waking on events and messages (Builder-less CLI orders follow [B15]). Re-ping each commit only once plus once per routine run on `codex-quota`. An `@codex` task or CLI order wakes nobody. Its poster (Coordinator for CLI) sets 15-minute and one-hour reminders. [Q1]
+
+- Resolve Builder and Judge threads (`set_thread_resolved`) when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, whichever comes first, and splits long driving or design threads at the next deliverable. [Q5]
 
 ## Runner and minutes
 
