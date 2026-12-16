@@ -3,7 +3,7 @@ id: rulebook-AS
 verdict: plan
 ---
 
-# Plan AS (v0.8.32): Codex judges light PRs, Astra builds first, threads end when delivered
+# Plan AS (v0.8.32): Codex judges light PRs, threads end when delivered
 
 Story: `backlog/story-AS-mindre-claude.md`. Repo conwad-lab/agent-team, base main after AR (v0.8.31). Branch `rulebook/v0.8.32-mindre-claude`. `parked-until: AR`.
 
@@ -18,10 +18,10 @@ model: light
 
 ## Approach
 1. **Workflow job.** Add class `codex-judged` to job `auto` in `assets/root/.github/workflows/agent-team-merge.yml`, reusing the `release` helpers for the Codex-receipt reading, the check/status reading and the contains-default test; path test: every changed path (rename sources too) matches a glob of `Codex-judged paths` read from the default branch's `AGENTS.md`, and none matches the wall lists the `rules` class already hardcodes (`.github/`, `.claude/`, Guard, Human-merge, Human-only). No review-file or verdict condition. The pause file check is shared.
-2. **CLOUD.md.** § Flow 4 and § Judge get one sentence each for the no-Judge route; [T2] amended; new [Q3]. Net words ≤ main: move the class's conditions to `team/SETUP.md` § Walls in full next to `release` and `rules`, and trim the sentences the new text makes redundant (check with `wc -w`, `bin/reading`).
+2. **CLOUD.md.** § Flow 4 and § Judge get one sentence each for the no-Judge route; new [Q3]; [T2] untouched. Net words ≤ main: move the class's conditions to `team/SETUP.md` § Walls in full next to `release` and `rules`, and trim the sentences the new text makes redundant (check with `wc -w`, `bin/reading`).
 3. **Sample.** [R13] text in `team/CLOUD.md` and § Sample and pause in `team/SETUP.md` include `(codex-judged)` merges, one random per repo per week.
 4. **Settings.** `assets/root/AGENTS.md` gets the `Codex-judged paths: none` line; `team/SETUP.md` explains it and the Auto-merge word.
-5. **WHY and version.** New ids, [T1]/[T2] amended, version line v0.8.32.
+5. **WHY and version.** New ids, [T1] amended, version line v0.8.32.
 
 ## Files
 - `assets/root/.github/workflows/agent-team-merge.yml`
