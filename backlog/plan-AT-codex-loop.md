@@ -44,4 +44,6 @@ model: light
 Rulebook story: Codex attacks plan and diff on the PR. Expected points: Codex's commits in a clone with a full `.git` can plant hooks or change `.git/config` that the host later runs (answer: the host runs git with `-c core.hooksPath=/dev/null`, `safe.directory` off, and takes only the branch objects through a fresh fetch into a clean clone); the host re-gate must run on an export of the pushed commit, not the working tree; `CODEX_LOOP_HOST=1` widening beyond mondmodel.
 
 ## Work order
-(Written by the Coordinator when the story is queued.)
+(Written when AS has merged and AR (#66) is merged and its Operatör row is done. Until then this story is parked and no order is posted.)
+Proof: tests/codex-loop.test.sh — bash tests/codex-loop.test.sh
+Test before commit: all `tests/*.test.sh`, `bin/reading`, and `wc -w team/CLOUD.md` no higher than on main.
