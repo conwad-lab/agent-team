@@ -257,6 +257,8 @@ light_refused() {
 }
 light; arun
 amerged && asaid "Merged by agent-team-merge (codex-judged): head $H" && asaid "DELETE repos/o/r/git/refs/heads/bump" && ok "codex-judged merges listed paths" || nok "codex-judged clean"
+light 'release, rules, agreed, codex-judged'; arun
+amerged && asaid "Merged by agent-team-merge (codex-judged): head $H" && ok "codex-judged routes before agreed when every path is listed" || { nok "codex-judged before agreed"; cat "$A/out"; }
 light rules; arun
 ! amerged && quiet && ok "codex-judged off unless listed" || nok "codex-judged off"
 for list in none 'content/**' '`*` plus prose' '`content/**`'; do
