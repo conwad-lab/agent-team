@@ -87,7 +87,7 @@ if [ "$CODEX_CONTAINER" = 1 ]; then
   [[ "$CODEX_EFFORT" =~ ^[a-z]*$ ]] || cdie "CODEX_EFFORT is one lowercase word, not '$CODEX_EFFORT'"
   case "$WORK_DIR" in *[:,]*) cdie "WORK_DIR may not hold ':' or ',' (docker reads them in a mount)" ;; esac
 fi
-mkdir -p "$WORK_DIR"
+[ "$DRY" = 1 ] || mkdir -p "$WORK_DIR"
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 dur() { if [ "$1" -ge 60 ]; then echo "$(( $1 / 60 )) min"; else echo "$1 s"; fi; }
@@ -209,6 +209,41 @@ held_slots() { # live slot locks, any number: a run in slot 3 still counts after
   echo "$n"
 }
 
+# ---- token: only for gh and git transport; never exported, never in Codex's environment
+TOKEN="$(security find-generic-password -s "$KEYCHAIN_ITEM" -w 2>/dev/null || true)"
+[ -n "$TOKEN" ] || { log "no token in the Keychain item $KEYCHAIN_ITEM (run bin/codex-cli-install)"; exit 2; }
+ghx() { GH_TOKEN="$TOKEN" gh "$@"; }
+# every token variable gh and git read: never passed to Codex or to Test before commit
+NO_GH_TOKENS="-u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN"
+gitc() {
+  # shellcheck disable=SC2016
+  GH_TOKEN="$TOKEN" git -c credential.helper= \
+    -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f' "$@"
+}
+redact() { # redact TEXT: the token and anything shaped like a GitHub token never leave the host in a comment or PR
+  local t="${1//"$TOKEN"/[redacted]}"
+  printf '%s' "$t" | sed -E 's/github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}/[redacted]/g'
+}
+post() { # post REPO ISSUE BODY -> prints the new comment id
+  [ "$DRY" = 1 ] && { log "dry-run: would comment on $1#$2: $(printf '%s' "$3" | head -1)"; echo 0; return 0; }
+  ghx api "repos/$1/issues/$2/comments" -X POST -f body="$(redact "$3")" --jq .id
+}
+comments() { ghx api --paginate "repos/$1/issues/$2/comments?per_page=100" | jq -s 'add // []'; }
+has_label() { ghx api "repos/$1/issues/$2" | jq -e --arg l "$LABEL" '.state == "open" and ([.labels[].name] | index($l)) != null' >/dev/null; }
+
+release_issue() {
+  ghx api "repos/$1/issues/$2/labels/$LABEL" -X DELETE >/dev/null || log "could not release $1#$2"
+}
+
+RUNS_LOG="$WORK_DIR/runs.log"
+
+# codex-cli-chain sources the config and transport helpers above, never the build tick.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+if [ "${CHAIN:-0}" = 1 ] && [ "$DRY" = 0 ] && take_lock "$WORK_DIR/.chain.lock"; then
+  "$(dirname "$0")/codex-cli-chain" || log "chain failed, continuing tick"
+  rm -rf "$WORK_DIR/.chain.lock"
+fi
+
 # less than MIN_FREE_GB free under WORK_DIR (or df unreadable): one run at a time, so the disk is not filled twice over
 FREE_KB="$(df -Pk "$WORK_DIR" 2>/dev/null | awk 'NR==2 {print $4}' || true)"   # a failing df is an unreadable answer: low
 LOW_DISK=1
@@ -232,29 +267,6 @@ if [ "$DRY" = 0 ]; then
   trap 'rm -rf "$(slot_lock "$SLOT")"; [ -z "$REPO_LOCK" ] || rm -rf "$REPO_LOCK"' EXIT
 fi
 
-# ---- token: only for gh and git transport; never exported, never in Codex's environment
-TOKEN="$(security find-generic-password -s "$KEYCHAIN_ITEM" -w 2>/dev/null || true)"
-[ -n "$TOKEN" ] || { log "no token in the Keychain item $KEYCHAIN_ITEM (run bin/codex-cli-install)"; exit 2; }
-ghx() { GH_TOKEN="$TOKEN" gh "$@"; }
-# every token variable gh and git read: never passed to Codex or to Test before commit
-NO_GH_TOKENS="-u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN"
-gitc() {
-  # shellcheck disable=SC2016
-  GH_TOKEN="$TOKEN" git -c credential.helper= \
-    -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f' "$@"
-}
-redact() { # redact TEXT: the token and anything shaped like a GitHub token never leave the host in a comment or PR
-  local t="${1//"$TOKEN"/[redacted]}"
-  printf '%s' "$t" | sed -E 's/github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}/[redacted]/g'
-}
-post() { # post REPO ISSUE BODY -> prints the new comment id
-  [ "$DRY" = 1 ] && { log "dry-run: would comment on $1#$2: $(printf '%s' "$3" | head -1)"; echo 0; return 0; }
-  ghx api "repos/$1/issues/$2/comments" -X POST -f body="$(redact "$3")" --jq .id
-}
-comments() { ghx api --paginate "repos/$1/issues/$2/comments?per_page=100" | jq -s 'add // []'; }
-has_label() { ghx api "repos/$1/issues/$2" | jq -e --arg l "$LABEL" '.state == "open" and ([.labels[].name] | index($l)) != null' >/dev/null; }
-
-RUNS_LOG="$WORK_DIR/runs.log"
 CURRENT="$WORK_DIR/current.$SLOT"
 PENDING="$WORK_DIR/pending"
 
@@ -303,7 +315,7 @@ if [ "$DRY" = 0 ]; then
     cmine="$WORK_DIR/.recovering.$$.$cn"
     mv "$cf" "$cmine" 2>/dev/null || continue
     c_repo=""; c_issue=""; c_run=""; c_order=""
-    read -r c_repo c_issue c_run c_order < "$cmine" || true
+    read -r c_repo c_issue c_run c_order c_chain < "$cmine" || true
     if [ -n "$c_repo" ] && [ -n "$c_issue" ]; then
       c_body="codex-cli: bounced
 Reason: host slept or stopped (run ${c_run:-?} on $HOST never finished)
@@ -314,6 +326,7 @@ $SIGN"
       if ! post "$c_repo" "$c_issue" "$c_body" >/dev/null 2>&1; then
         mkdir -p "$PENDING"; printf '%s %s\n%s' "$c_repo" "$c_issue" "$c_body" > "$PENDING/${c_run:-recovered-$$}"
       fi
+      [ "${c_chain:-}" != 1 ] || release_issue "$c_repo" "$c_issue"
       printf '%s\t%s\t%s\tbounced: host slept\t-\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$c_repo" "$c_issue" >> "$RUNS_LOG"
     fi
     # remove the interrupted run's worktree and its cli/<run> branch, as finish() would have
@@ -352,7 +365,9 @@ order_of() {
     | if $o == null then empty
       elif any(.[]; .id > $o.id and ((.user.login | ascii_downcase) as $u | $tr | index($u)) != null
                     and (first_line | test("^codex-cli: started .* for " + ($o.id | tostring) + "$"))) then empty
-      else $o end'
+      else $o + {chain_fix: (($o.body | startswith("codex-cli: fix")) and
+        any(.[]; .id < $o.id and ((.user.login | ascii_downcase) as $u | $ok | index($u)) != null
+          and (first_line == "codex-cli: build") and (.body | test("(?m)^Chain: 1\\r?$"))))} end'
 }
 
 REPO=""; ISSUE=""; ORDER=""
@@ -377,6 +392,8 @@ ORDER_ID="$(printf '%s' "$ORDER" | jq -r .id)"
 ORDER_BODY="$(printf '%s' "$ORDER" | jq -r '.body | gsub("\r"; "")')"
 KIND="$(printf '%s\n' "$ORDER_BODY" | head -1 | sed -E 's/^codex-cli: ([a-z]+).*/\1/')"
 field() { printf '%s\n' "$ORDER_BODY" | sed -n -E "s/^$1:[[:space:]]*(.*[^[:space:]])[[:space:]]*\$/\\1/p" | head -1; }
+CHAIN_ORDER="$(field Chain)"
+if jq -e '.chain_fix' <<< "$ORDER" >/dev/null; then CHAIN_ORDER=1; fi
 BRANCH="$(field Branch)"; PLAN="$(field Plan)"; PR_TITLE="$(field 'PR title')"; MODEL_NAME="$(field Model)"
 if [ "$DRY" = 1 ]; then log "dry-run: would take $KIND order $ORDER_ID on $REPO#$ISSUE (branch $BRANCH)"; exit 0; fi
 
@@ -412,6 +429,7 @@ $TAIL
 
 $SIGN"
   trap - ERR
+  if [ "$CHAIN_ORDER" = 1 ] && [ "$OUTCOME" != done ]; then release_issue "$REPO" "$ISSUE"; fi
   if ! post "$REPO" "$ISSUE" "$body" >/dev/null 2>&1; then
     log "could not post the outcome on $REPO#$ISSUE; kept in $PENDING for the next tick"
     mkdir -p "$PENDING"; printf '%s %s\n%s' "$REPO" "$ISSUE" "$body" > "$PENDING/$RUN_ID"
@@ -431,7 +449,7 @@ bounce() { OUTCOME=bounced; REASON="$1"; finish; }
 
 # ---- claim, then re-read: an earlier claim on the same order or a removed label wins
 # recovery state first: if the claim's answer is lost or anything below dies, the next tick posts a bounced outcome
-printf '%s %s %s %s\n' "$REPO" "$ISSUE" "$RUN_ID" "$ORDER_ID" > "$CURRENT"
+printf '%s %s %s %s %s\n' "$REPO" "$ISSUE" "$RUN_ID" "$ORDER_ID" "$CHAIN_ORDER" > "$CURRENT"
 CLAIM_ID="$(post "$REPO" "$ISSUE" "codex-cli: started $RUN_ID on $HOST for $ORDER_ID")" \
   || { log "claim on $REPO#$ISSUE got no answer; the next tick bounces it"; exit 1; }
 withdraw() {
@@ -830,6 +848,17 @@ guard_ok() {
   done < "$DIFF.names"
   return 0
 }
+# A blocked or bounced push may also have updated an existing chain draft.
+review_push() {
+  local url="${1:-}"
+  [ "$CHAIN_ORDER" = 1 ] || return 0
+  if git -C "$WT" diff --quiet "$START_SHA" HEAD -- . ':(exclude).team/reviews/**'; then return 0; fi
+  if [ -z "$url" ]; then
+    url="$(ghx api "repos/$REPO/pulls?head=${REPO%%/*}:$BRANCH&state=open" --jq '.[0].html_url // empty')" || return 1
+  fi
+  [ -z "$url" ] || post "$REPO" "${url##*/}" '@codex review' >/dev/null
+}
+
 # bounce_keep REASON: a bounce after the poller committed Codex's work (a gate went red or ran out of time). Push the
 # branch, never forced, when the guard is clean and the label is still on; a failed push keeps a patch under
 # $WORK_DIR/kept. A guard bounce, a removed label or a lost claim never come here. [K11]
@@ -838,6 +867,7 @@ bounce_keep() {
   if guard_ok && has_label "$REPO" "$ISSUE"; then
     if gitc -C "$WT" push --quiet origin "HEAD:refs/heads/$BRANCH" 2>/dev/null; then
       HEAD_SHA="$HEAD_NOW"
+      review_push || log "could not request review for $HEAD_SHA"
     else
       mkdir -p "$WORK_DIR/kept"; patch="$WORK_DIR/kept/$RUN_ID.patch"
       git -C "$WT" format-patch --stdout "$PUSH_BASE..HEAD" > "$patch" 2>/dev/null || true
@@ -919,20 +949,33 @@ has_label "$REPO" "$ISSUE" || bounce "label removed while running (the Builder t
 
 gitc -C "$WT" push --quiet origin "HEAD:refs/heads/$BRANCH" || bounce "push failed (no force-push; the branch moved?)"
 HEAD_SHA="$HEAD_NOW"
-[ "$BLOCKED" = 1 ] && { OUTCOME=blocked; finish; }
+if [ "$BLOCKED" = 1 ]; then
+  review_push || log "could not request review for $HEAD_SHA"
+  OUTCOME=blocked
+  finish
+fi
 
 OWNER="${REPO%%/*}"
 PR_URL="$(ghx api "repos/$REPO/pulls?head=$OWNER:$BRANCH&state=open" --jq '.[0].html_url // empty')"
 if [ -z "$PR_URL" ]; then
   if [ "$KIND" = fix ]; then bounce "pushed $HEAD_SHA, but no open PR from $BRANCH"; fi
   redact "$(cat "$LAST")" > "$LAST.redacted"
+  closes=""
+  if [ "$CHAIN_ORDER" = 1 ]; then closes="Closes #$ISSUE
+
+"; fi
   jq -n --arg t "$PR_TITLE" --arg h "$BRANCH" --arg b "$DEF" --rawfile m "$LAST.redacted" \
-     --arg f "Built by Codex CLI ($RUN_MODEL) on $HOST from the work order $GIT_BASE/$REPO/issues/$ISSUE#issuecomment-$ORDER_ID. The Builder thread owns this PR (team/CODEX-CLI.md).
+     --arg f "${closes}Built by Codex CLI ($RUN_MODEL) on $HOST from the work order $GIT_BASE/$REPO/issues/$ISSUE#issuecomment-$ORDER_ID. The Builder thread owns this PR (team/CODEX-CLI.md).
 
 $SIGN" \
      '{title: $t, head: $h, base: $b, draft: true, body: ($m + "\n\n---\n" + $f)}' > "$WORK_DIR/wt/$RUN_ID.pr.json"
   PR_URL="$(ghx api "repos/$REPO/pulls" -X POST --input "$WORK_DIR/wt/$RUN_ID.pr.json" --jq .html_url)" \
     || bounce "pushed $HEAD_SHA, but opening the PR failed"
+  if [ "$CHAIN_ORDER" = 1 ]; then
+    post "$REPO" "${PR_URL##*/}" '@codex review' >/dev/null || bounce "could not request Codex review"
+  fi
+else
+  review_push "$PR_URL" || bounce "could not request Codex review"
 fi
 OUTCOME=done
 finish

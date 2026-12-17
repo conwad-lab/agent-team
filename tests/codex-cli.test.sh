@@ -63,6 +63,8 @@ case "$method $url" in
     jq --argjson id "$id" --arg b "$body" --arg u "$FAKE_ME" '. + [{id: $id, user: {login: $u}, body: $b}]' "$c" > "$c.n" && mv "$c.n" "$c"
     if [ -f "$ST/hook_lose_claim" ] && [[ "$first" == "codex-cli: started "* ]]; then rm -f "$ST/hook_lose_claim"; echo "HTTP 502" >&2; exit 1; fi
     echo "{\"id\":$id}" | out ;;
+  "DELETE repos/o/r/issues/5/labels/codex-cli")
+    jq '.labels=[]' "$ST/issue_5.json" > "$ST/tmp" && mv "$ST/tmp" "$ST/issue_5.json" ;;
   "DELETE repos/o/"*"/issues/comments/"*)
     id="${url##*/}"
     for c in "$ST"/comments_*.json; do jq --argjson id "$id" 'map(select(.id != $id))' "$c" > "$c.n" && mv "$c.n" "$c"; done ;;
@@ -202,6 +204,23 @@ check "done: token never in logs or output" '! grep -rqF "$FAKE_TOKEN" $T/work $
 # 1b the same order again: the outcome follows it, nothing runs
 cp "$ST/comments_5.json" "$T/c.json"; : > "$ST/calls"; tick
 check "taken order is not run twice" '[ "$(jq length $ST/comments_5.json)" = "$(jq length $T/c.json)" ]'
+
+# Chain orders close on merge, request review for each new head and release on a stop.
+manual="$ORDER"
+ORDER="$ORDER
+Chain: 1"
+reset ok; echo '[]' > "$ST/comments_77.json"; tick
+check "chain: draft closes issue" 'jq -e ".draft and (.body | contains(\"Closes #5\"))" "$ST/pr_new_77.json" >/dev/null'
+check "chain: one review on open" '[ "$(jq -r ".[].body" "$ST/comments_77.json")" = "@codex review" ]'
+jq --arg b "codex-cli: fix
+Branch: feat/001-x" '. + [{id:5000,user:{login:"conwad-lab"},body:$b}]' "$ST/comments_5.json" > "$T/c.json" && mv "$T/c.json" "$ST/comments_5.json"
+echo fixonly > "$ST/mode"; tick
+check "chain: second review after fix" '[ "$(jq -r ".[].body" "$ST/comments_77.json" | grep -cx "@codex review")" = 2 ]'
+for stop in hinder nohinder; do
+  reset "$stop"; tick
+  check "chain: $stop leaves open issue without label" 'jq -e ".state==\"open\" and .labels==[]" "$ST/issue_5.json" >/dev/null'
+done
+ORDER="$manual"
 
 # 2 order from another author → ignored
 reset ok someone-else; tick
