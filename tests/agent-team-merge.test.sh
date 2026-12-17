@@ -257,6 +257,10 @@ light_refused() {
 }
 light; arun
 amerged && asaid "Merged by agent-team-merge (codex-judged): head $H" && asaid "DELETE repos/o/r/git/refs/heads/bump" && ok "codex-judged merges listed paths" || nok "codex-judged clean"
+light 'release, rules, agreed, codex-judged'; arun
+amerged && asaid "Merged by agent-team-merge (codex-judged): head $H" && ok "codex-judged routes before agreed when every path is listed" || { nok "codex-judged before agreed"; cat "$A/out"; }
+light 'release, rules, agreed, codex-judged' '`content/**`, `queue.md`'; put repos/o/r/pulls/7/files '[{"status":"modified","filename":"content/pay/a.md"}]'; put "repos/o/r/commits/$H" '{"files":[{"filename":"content/pay/a.md"}]}'; arun
+! asaid "(codex-judged) did not merge" && ok "a protected listed path is not routed to codex-judged" || { nok "protected path routed to codex-judged"; cat "$A/out"; }
 light rules; arun
 ! amerged && quiet && ok "codex-judged off unless listed" || nok "codex-judged off"
 for list in none 'content/**' '`*` plus prose' '`content/**`'; do
@@ -806,6 +810,57 @@ amerged && asaid "(rules, tightening)" && ok "home: a PR that only sets team/aut
 
 hsetup 's/^2\. Build with tests\./2. Build./'; content repos/o/r/contents/.team/team.md main 'mode: cloud'; arun
 ! amerged && carded && asaid "team/CLOUD.md is outside the green class (.team/" && ok "home: a repo with .team/team.md is a team repo, whatever else it holds" || nok "home: detection"
+
+# v0.8.33: agreed takes precedence over title and path classes, after release.
+agreed_setup() {
+  asetup
+  content repos/o/r/contents/.team main '[]'
+  content repos/o/r/contents/AGENTS.md main "$(agents2 "${1-agreed}" '`.github/**`' claude | sed 's/Human-only paths:\*\* none/Human-only paths:** `private\/**`/')"
+  files '.[1:2] + [{status:"modified",filename:".github/workflows/x.yml"}]'
+  put "repos/o/r/commits/$C" '{"files":[{"filename":".github/workflows/x.yml"}]}'
+}
+agreed_merge() {
+  arun
+  amerged && asaid "Merged by agent-team-merge (agreed): head $H" && asaid "DELETE repos/o/r/git/refs/heads/bump" && ok "agreed merges $1" || { nok "agreed merges $1"; cat "$A/out"; }
+}
+agreed_refusal() {
+  arun
+  local end="The Judge goes on as CLOUD.md § Judge 5 says."
+  if [ "${2:-}" = card ]; then end="A Human-only path: the PR goes to a decision card (CLOUD.md § Human approval)."; fi
+  ! amerged && asaid "agent-team-merge (agreed) did not merge, head $H: $1.*$end$" && ok "agreed refuses $1" || { nok "agreed refuses $1"; cat "$A/out"; }
+}
+agreed_setup 'release, rules, agreed, codex-judged'; agreed_merge "a workflow on Guard paths"
+agreed_setup
+files '.[1].filename = "AGENTS.md"'
+content repos/o/r/contents/AGENTS.md "$MB" "$(agents2 agreed none claude)"
+content repos/o/r/contents/AGENTS.md "$H" "$(agents2 agreed none claude | sed '/## Team settings/a- **Human-merge paths:** none')"
+put "repos/o/r/commits/$C" '{"files":[{"filename":"AGENTS.md"}]}'
+agreed_merge "a Human-merge setting"
+hsetup 's/The human gets a card only for a disagreement./Wait for review./'
+content repos/o/r/contents/AGENTS.md main "$(agents2 'rules, agreed' none claude)"
+agreed_merge "Human approval in CLOUD.md"
+agreed_setup; files '.[1].filename="private/x"'; agreed_refusal "private/x is on Human-only paths" card
+agreed_setup; files '.[1] += {status:"renamed",previous_filename:"private/y"}'; agreed_refusal "private/y is on Human-only paths" card
+agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed unreadable claude)"; agreed_refusal "the Human-only paths line" card
+agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed '`private/**` unreadable' claude)"; agreed_refusal "the Human-only paths line" card
+agreed_setup; files '.[1] += {status:"renamed",previous_filename:".claude/skills/agent-team"}'; arun
+! amerged && quiet && grep -q "does not list release" "$A/out" && ok "agreed excludes a submodule rename" || nok "agreed submodule rename"
+psetup added $'until: 2999-01-01\nreason: sample'; content repos/o/r/contents/AGENTS.md main "$(agents2 agreed none claude)"; arun
+amerged && asaid "(rules, tightening)" && ok "agreed keeps pause tightening" || nok "agreed pause tightening"
+agreed_setup; put repos/o/r/pulls/7/reviews '[]'; arun
+! amerged && quiet && grep -q "review is not posted" "$A/out" && ok "agreed waits for verdict" || nok "agreed missing verdict"
+agreed_setup; files '.[1:]'; arun
+! amerged && quiet && grep -q "no review file" "$A/out" && ok "agreed waits for review file" || nok "agreed missing file"
+agreed_setup; sed -i 's/Codex Review/P0/' "$A/repos~o~r~issues~7~comments"; agreed_refusal "Codex left a P0"
+agreed_setup; put repos/o/r/issues/7/comments '[]'; arun
+! amerged && quiet && grep -q "no finished Codex review" "$A/out" && ok "agreed waits for Codex" || nok "agreed unfinished"
+agreed_setup; put "repos/o/r/commits/$H/check-runs?per_page=100" '{"check_runs":[{"id":5,"name":"CI","status":"completed","conclusion":"failure"}]}'; agreed_refusal "check CI is failure"
+agreed_setup; put "repos/o/r/compare/main...$H" '{"behind_by":2}'; agreed_refusal "the branch is 2 commits behind"
+agreed_setup; pause .team/automerge-pause main $'until: 2099-01-01\nreason: sample'; agreed_refusal "rule changes are paused"
+agreed_setup 'release, rules'; arun
+! amerged && quiet && grep -q "not a release bump" "$A/out" && ok "agreed off unless listed" || nok "agreed off"
+gsetup none '`private/**`'; content repos/o/r/contents/AGENTS.md main "$(agents2 agreed none claude)"; arun
+amerged && asaid "(rules, tightening)" && ok "agreed keeps Guard tightening" || nok "agreed Guard tightening"
 
 grep -q "startsWith(github.event.comment.body, 'Judge review posted, head ')" "$WF" && ok "auto: the Judge's 'Judge review posted' comment wakes the job" || nok "auto: wake comment"
 
