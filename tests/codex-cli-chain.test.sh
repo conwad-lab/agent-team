@@ -39,6 +39,9 @@ case "$1" in
     if [ "$mode" = stops ]; then
       echo '[{"number":2,"title":"012: old","state":"closed"},{"number":3,"title":"012: new","state":"open"}]'
     else echo '[]'; fi ;;
+  repos/o/r/issues/4/comments)
+    [ "$mode" != offline ] || exit 1
+    touch "$T/posted" ;;
   repos/o/r/issues/2/comments*) echo '[{"body":"codex-cli: bounced\nReason: error"}]' ;;
   repos/o/r/issues/3/comments*) echo '[{"body":"codex-cli: blocked"}]' ;;
   repos/o/r/issues) jq -ec 'select(.labels==["codex-cli"])' >> "$T/creates"; echo 9 ;;
@@ -123,4 +126,25 @@ grep -qx 'Model: astra' "$T/order"
 mode=race chain
 [ -f "$T/closed" ]
 mode=done chain --dry-run | grep -x 'Branch: feat/001-slug'
+: > "$T/order"
+mkdir -p "$T/work/pending"
+printf 'o/r 4\ncodex-cli: bounced\n' > "$T/work/pending/run"
+mode=offline "$root/bin/codex-cli-poll"
+[ -f "$T/work/pending/run" ]
+[ ! -s "$T/order" ]
+"$root/bin/codex-cli-poll"
+[ -f "$T/posted" ]
+[ ! -e "$T/work/pending/run" ]
+grep -qx 'Branch: feat/012-slug' "$T/order"
+
+: > "$T/order"
+echo '- **Human-only paths:** `src/*/private/**`' >> AGENTS.md
+for id in 012 013; do
+  plan=".team/plans/$id-slug.md"
+  sed 's|^- `.*`$|- `src/foo/**`|' "$plan" > "$T/plan"
+  mv "$T/plan" "$plan"
+done
+save
+chain
+[ ! -s "$T/order" ]
 echo 'ok - chain board, gates, order, stops, lock and duplicate'

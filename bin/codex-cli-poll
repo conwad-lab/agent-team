@@ -236,13 +236,10 @@ release_issue() {
 }
 
 RUNS_LOG="$WORK_DIR/runs.log"
+PENDING="$WORK_DIR/pending"
 
 # codex-cli-chain sources the config and transport helpers above, never the build tick.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
-if [ "${CHAIN:-0}" = 1 ] && [ "$DRY" = 0 ] && take_lock "$WORK_DIR/.chain.lock"; then
-  "$(dirname "$0")/codex-cli-chain" || log "chain failed, continuing tick"
-  rm -rf "$WORK_DIR/.chain.lock"
-fi
 
 # less than MIN_FREE_GB free under WORK_DIR (or df unreadable): one run at a time, so the disk is not filled twice over
 FREE_KB="$(df -Pk "$WORK_DIR" 2>/dev/null | awk 'NR==2 {print $4}' || true)"   # a failing df is an unreadable answer: low
@@ -268,7 +265,6 @@ if [ "$DRY" = 0 ]; then
 fi
 
 CURRENT="$WORK_DIR/current.$SLOT"
-PENDING="$WORK_DIR/pending"
 
 # ---- files a tick was stopped with in hand (renamed out of the way while posted or bounced): back in place when that
 # tick is dead, so the next tick does the work again
@@ -344,6 +340,11 @@ $SIGN"
     rm -f "$cmine"
     [ -z "$xlock" ] || rm -rf "$xlock"
   done
+fi
+
+if [ "${CHAIN:-0}" = 1 ] && [ "$DRY" = 0 ] && take_lock "$WORK_DIR/.chain.lock"; then
+  "$(dirname "$0")/codex-cli-chain" || log "chain failed, continuing tick"
+  rm -rf "$WORK_DIR/.chain.lock"
 fi
 
 # ---- find one order. Orders count only from ALLOW; claims only from ALLOW or the token's own login (the poller)

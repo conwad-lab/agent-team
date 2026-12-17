@@ -30,14 +30,14 @@ touches() {
   while IFS= read -r glob; do
     [ -n "$glob" ] || continue
     glob="${glob#./}"; glob="${glob%/}"
-    # A recursive directory wildcard can also match zero directories.
-    glob="${glob//\*\*\//\*}"
+    # Treat patterns as overlapping if either literal prefix starts with the other.
+    glob="${glob%%[\*\?\[]*}"
     while IFS= read -r path; do
       path="${path#./}"; path="${path%/}"
       [ -n "$path" ] || continue
       case "/$path/" in */../*|*/./*|*//*) return 0 ;; esac
-      case "$path" in $glob|$glob/*) return 0 ;; esac
-      case "$glob" in $path|$path/*) return 0 ;; esac
+      path="${path%%[\*\?\[]*}"
+      [[ "$path" == "$glob"* || "$glob" == "$path"* ]] && return 0
     done < "$tmp/files"
   done < "$tmp/$1"
   return 1
@@ -96,8 +96,20 @@ order() {
   fi
 }
 
+# Include outcomes being posted by another tick. The repo loop disables globbing.
+has_pending() (
+  set +f
+  for f in "$PENDING"/* "$PENDING"/.sending.*; do
+    [ -f "$f" ] || continue
+    read -r pending_repo _ < "$f" || return 0
+    [ "$pending_repo" != "$1" ] || return 0
+  done
+  return 1
+)
+
 chain_repo() {
   local repo="$1" clone def ref id state title next plan branch story count
+  has_pending "$repo" && return 0
   clone="$WORK_DIR/repos/${repo//\//_}"
   mkdir -p "$WORK_DIR/repos" || return 1
   if [ ! -d "$clone/.git" ]; then
