@@ -710,6 +710,20 @@ box_off() { sed -i.bak -e '/^CODEX_CONTAINER/d' -e '/^CODEX_IMAGE/d' -e '/^CODEX
 runs() { grep "^docker run" "$ST/docker"; }
 cat >> "$T/bin/codex" <<'C'
 case "$mode" in
+  round*)
+    n=0; [ ! -f "$ST/count" ] || n="$(cat "$ST/count")"
+    echo "$((n+1))" > "$ST/count"
+    echo "$n" > hello.txt
+    if [ "$n" -gt 0 ]; then
+      case "$mode" in
+        roundstall) sleep 30 ;;
+        roundguard) mkdir -p .github; echo x > .github/bad ;;
+        roundblocked) echo "Hinder: missing choice" > "$last"; exit 0 ;;
+        roundsilent) exit 0 ;;
+        roundgit) mkdir -p sub/.git ;;
+      esac
+    fi
+    echo "Hinder: inga" > "$last" ;;
   linkout) echo hi > hello.txt; ln -s /etc/passwd out; printf 'Hinder: inga\n' > "$last" ;;
   linkup)  echo hi > hello.txt; mkdir -p d; ln -s ../../x d/up; printf 'Hinder: inga\n' > "$last" ;;
   linkin)  mkdir -p d; ln -s ../hello.txt d/in; echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
@@ -790,6 +804,69 @@ check "egress list: internal network, sidecar on it and on the bridge, removed a
 check "egress list: every container is on the internal network and gets only the proxy variables" '[ "$(runs | grep -v " -d " | grep -c -- "--network cli-[^ ]*-net ")" = "$(runs | grep -vc " -d ")" ] && [ "$(grep -o -- " -e [A-Za-z_]*=" $ST/docker | sort -u | tr -d "\n")" = " -e HTTPS_PROXY= -e HTTP_PROXY= -e NO_PROXY= -e http_proxy= -e https_proxy= -e no_proxy=" ] && last_comment | head -1 | grep -qx "codex-cli: done"'
 check "egress list: the filter lets the listed domains and their subdomains through, nothing else" '[ "$(cat $ST/filter)" = "$(printf "(^|\\\\.)registry\\\\.npmjs\\\\.org\$\n(^|\\\\.)openai\\\\.com\$")" ] && grep -qx "FilterDefaultDeny Yes" $ST/tinyproxy.conf'
 sed -i.bak '/^CODEX_EGRESS/d' "$CONF"
+
+# AT: only listed container builds can spend a fix round.
+cp "$CONF" "$T/before-rounds"
+echo 'POLL_SEC=0.1' >> "$CONF"
+unchanged_red() { last_comment | grep -qx "Reason: test red" && ! last_comment | grep -q "^Fix rounds:"; }
+reset red; CODEX_FIX_REPOS=o/r2 tick
+check "rounds: unlisted repo" 'unchanged_red'
+export CODEX_FIX_REPOS="o/r2 o/r"
+reset red; CODEX_FIX_ROUNDS=0 tick
+check "rounds: zero" 'unchanged_red'
+reset red; CODEX_FIX_ROUNDS=bad tick
+check "rounds: invalid limit" 'unchanged_red'
+box_off; reset red; tick
+check "rounds: host mode" 'unchanged_red && [ ! -e "$ST/docker" ]'
+box_on
+round_gate() {
+  printf -- '- **Test before commit:** `%s`\n' "$1" > "$SEED/AGENTS.md"
+  seed_line '- **Install:** `echo installed >> "$ST/order"`'
+}
+round_gate 'grep -qx 1 hello.txt || { for i in {1..61}; do echo line-$i; done; echo "failure $FAKE_TOKEN"; false; }'
+reset round; GH_TOKEN=t1 tick
+check "round: done with two commits" 'last_comment | grep -qx "codex-cli: done" && last_comment | grep -qx "Fix rounds: 1" && [ "$(git --git-dir="$REMOTE/o/r.git" rev-list --count main..feat/001-x)" = 2 ] && git --git-dir="$REMOTE/o/r.git" log -1 --format=%s feat/001-x | grep -qx "001: say hello (fix round 1)"'
+check "round: logged once, both installs repeated on fresh exports" '[ "$(grep -c "fix round 1 of 3 on o/r#5: Test before commit red" "$T/err")" = 1 ] && [ "$(grep -c installed "$ST/order")" = 4 ] && runs | grep -q "gate.2:/work"'
+first="$(runs | grep "codex exec" | head -1)"
+second="$(runs | grep "codex exec" | tail -1)"
+check "round: same three mounts and arguments except the name" '[[ "$second" == *-f1\ * ]] && [ "${second/-f1 / }" = "$first" ] && [ "$(echo "$second" | grep -o -- " -v " | wc -l)" = 3 ] && ! echo "$second" | grep -Eq "GH_TOKEN|$T/home|$FAKE_TOKEN"'
+check "round: only the redacted tail and original order on stdin" 'grep -qx -- "--- FIX ROUND 1 OF 3 ---" "$ST/prompt" && grep -qx "line-3" "$ST/prompt" && ! grep -qx "line-2" "$ST/prompt" && grep -Fxq "failure [redacted]" "$ST/prompt" && ! grep -qF "$FAKE_TOKEN" "$ST/prompt" && grep -qx "Goal: write hello.txt." "$ST/prompt"'
+reset roundstall; tick
+check "round: stall removes its own container" 'last_comment | grep -q "^Reason: stalled" && grep -q "^docker rm -f cli-.*-f1$" "$ST/docker"'
+reset roundguard; CODEX_FIX_ROUNDS=1 tick
+check "round: final guard refuses push" 'last_comment | grep -q "^Reason: guard" && ! remote_has feat/001-x'
+reset roundgit; tick
+check "round: tree checked again" 'last_comment | grep -q "left a .git entry" && ! remote_has feat/001-x'
+reset roundblocked; tick
+check "round: blocked keeps first commit" 'last_comment | grep -qx "Reason: fix round 1 blocked: Hinder: missing choice" && remote_has feat/001-x'
+reset roundsilent; tick
+check "round: cannot reuse a stale Hinder line" 'last_comment | grep -qx "Reason: no Hinder line"'
+check "round: missing Hinder bounces and keeps the first commit" 'last_comment | grep -qx "codex-cli: bounced" && last_comment | grep -qx "Reason: no Hinder line" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx 0'
+seed_undo
+round_gate 'false'
+reset round; CODEX_FIX_ROUNDS=2 tick
+check "rounds: exhausted, work kept" 'last_comment | grep -qx "Reason: test red after 2 fix rounds" && remote_has feat/001-x && [ "$(cat "$ST/count")" = 3 ]'
+seed_undo
+round_gate 'grep -qx 1 hello.txt || echo dirty > hello.txt'
+reset round; tick
+check "round: green but dirty retried" 'last_comment | grep -qx "codex-cli: done" && last_comment | grep -qx "Fix rounds: 1"'
+seed_undo
+reset round; plan_proof 'Proof: hello.txt — grep -qx 1 hello.txt'; tick
+check "round: red proof reruns both gates" 'last_comment | grep -qx "codex-cli: done" && [ "$(runs | grep -vc "codex exec")" = 4 ] && grep -q "The gate Proof is red" "$ST/prompt"'
+# Advance the fake clock only once the first gate runs.
+round_gate 'touch "$ST/late"; false'
+export REAL_DATE="$(command -v date)"
+cat > "$T/bin/date" <<'D'
+#!/usr/bin/env bash
+if [ "$1" = +%s ] && [ -f "$ST/late" ]; then echo $(( $("$REAL_DATE" +%s) + 50 ))
+else exec "$REAL_DATE" "$@"; fi
+D
+chmod +x "$T/bin/date"
+reset round; tick
+check "round: under a fifth left" 'unchanged_red && [ "$(cat "$ST/count")" = 1 ]'
+rm -f "$T/bin/date"; seed_undo
+unset CODEX_FIX_REPOS REAL_DATE
+mv "$T/before-rounds" "$CONF"
 
 # the dry run prints the docker lines; bad container settings stop the poller before it touches anything
 reset ok; tick --dry-run --container
