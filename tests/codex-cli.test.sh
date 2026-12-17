@@ -841,6 +841,7 @@ reset roundblocked; tick
 check "round: blocked keeps first commit" 'last_comment | grep -qx "Reason: fix round 1 blocked: Hinder: missing choice" && remote_has feat/001-x'
 reset roundsilent; tick
 check "round: cannot reuse a stale Hinder line" 'last_comment | grep -qx "Reason: no Hinder line"'
+check "round: missing Hinder bounces and keeps the first commit" 'last_comment | grep -qx "codex-cli: bounced" && last_comment | grep -qx "Reason: no Hinder line" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx 0'
 seed_undo
 round_gate 'false'
 reset round; CODEX_FIX_ROUNDS=2 tick
