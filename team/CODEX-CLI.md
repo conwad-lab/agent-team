@@ -20,6 +20,12 @@ For plans whose `## Estimate` says `builder: codex-cli`: the Coordinator posts t
 
 What this does not protect against, said plainly, on a host **without** container mode (the MacBook): Codex runs under the human's own macOS user. The sandbox limits its writes to the worktree and cuts its network, the token never enters its environment, and the push guard is the last check; but **Test before commit** runs the code Codex wrote outside the sandbox, as a Builder does, so that code can also read the Keychain item and the human's own `gh` login: the token is exactly as safe as **Test before commit**. § Container closes that.
 
+### Chain
+
+- With `CHAIN=1`, each tick runs `bin/codex-cli-chain` for `REPOS`. The poller login must be in `ALLOW`. A failed, warning or unknown board, work in flight (including `needs-replan`), any open PR or an open `codex-cli` issue stops that repo for the tick. In `bin/status --tsv` order, take the first planned `builder: codex-cli` story eligible on the default branch. Skip underscore files, unfinished `parked-until:` dependencies, missing required Plan attacks ([F5]), Human-only files and data, migration or Human-only risks. Post at most one order per repo per tick. Preview with `bin/codex-cli-chain --dry-run`. [K14]
+- The issue carries the unchanged Work order under a `Chain: 1` header. The draft PR includes `Closes #<issue>`. Request `@codex review` on opening and after each code push. Keep the draft during the attack ([Q2]). Ready and Judge rules still apply ([J10]). A bounced or blocked run leaves the issue open and removes its label. Two such outcomes for the story across open and closed issues stop automatic orders for it and appear in `runs.log`. [K15]
+- Enable `CHAIN=1` on one host only (default 0). Its slots share `$WORK_DIR/.chain.lock` with the dead-holder rule [K9]. After posting, the chain checks the live issue list again and closes its own duplicate if an older order is open. [K16]
+
 ## Container
 
 `CODEX_CONTAINER=1` in the host's config (the mini; § Install step 4). The default, `0`, is § Rules as they read.

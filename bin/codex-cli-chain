@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# One pass over the configured repos. The poller holds .chain.lock during a live tick.
+set -euo pipefail
+BIN="$(cd "$(dirname "$0")" && pwd)"
+. "$BIN/codex-cli-poll"
+[ "${CHAIN:-0}" = 1 ] || exit 0
+ME="$(ghx api user --jq .login)"
+if ! jq -en --arg me "$ME" --arg allow "$ALLOW" '
+  ($me != "") and ($allow | ascii_downcase | split(" ") | index($me | ascii_downcase) != null)' >/dev/null; then
+  log "chain: $ME is not in ALLOW"
+  exit 1
+fi
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+[ "$DRY" = 0 ] || WORK_DIR="$tmp"
+
+# gh prints one JSON array per page. An empty response is not an empty list.
+list() {
+  ghx api --paginate "repos/$repo/$1" | jq -es 'select(length > 0 and all(.[]; type == "array")) | add'
+}
+open_orders() { list 'issues?labels=codex-cli&state=open'; }
+
+section() {
+  awk -v heading="## $1" '/^##?[[:space:]]/ {line=$0; sub(/[[:space:]]+$/, "", line); on=(line==heading); next} on' "$tmp/plan"
+}
+
+# Match the backticked globs from Team settings against the plan's Files entries.
+touches() {
+  local glob path
+  while IFS= read -r glob; do
+    [ -n "$glob" ] || continue
+    glob="${glob#./}"; glob="${glob%/}"
+    # Treat patterns as overlapping if either literal prefix starts with the other.
+    glob="${glob%%[\*\?\[]*}"
+    while IFS= read -r path; do
+      path="${path#./}"; path="${path%/}"
+      [ -n "$path" ] || continue
+      case "/$path/" in */../*|*/./*|*//*) return 0 ;; esac
+      path="${path%%[\*\?\[]*}"
+      [[ "$path" == "$glob"* || "$glob" == "$path"* ]] && return 0
+    done < "$tmp/files"
+  done < "$tmp/$1"
+  return 1
+}
+
+eligible() {
+  local dep
+  section Estimate > "$tmp/estimate"
+  grep -Eq '^builder:[[:space:]]+codex-cli([[:space:]]|$)' "$tmp/estimate" || return 1
+  if grep -Ei '^[[:space:]]*risk(:|:.*[^[:alnum:]])(data|migrat|human[- ]only)' "$tmp/estimate" >/dev/null; then return 1; fi
+  while IFS= read -r dep; do
+    awk -F '\t' -v id="$dep" '$1==id && $2=="done" {ok=1} END {exit !ok}' "$tmp/board" || return 1
+  done < <(awk '/^parked-until:/ {gsub(/["`\047]/,""); if ($2) print $2}' "$tmp/story" "$tmp/plan")
+  section Files | awk -F '`' '
+    NF>1 {for(i=2;i<=NF;i+=2) print $i; next}
+    {sub(/^[[:space:]]*[-*+][[:space:]]+/,""); sub(/^[[:space:]]+/,""); sub(/[[:space:]].*/,""); if (length) print}' > "$tmp/files"
+  if [ -s "$tmp/human" ] && [ ! -s "$tmp/files" ]; then return 1; fi
+  touches human && return 1
+  if grep -Fq 'Rulebook story.' "$tmp/story" || touches attack; then
+    grep -Eq '^## Plan attack[[:space:]]*$' "$tmp/plan" || return 1
+  fi
+  section 'Work order' > "$tmp/work"
+  grep -q '[^[:space:]]' "$tmp/work"
+}
+
+stops() {
+  local number count total=0
+  jq -r --arg prefix "$id: " '.[] | select(.pull_request == null and (.title | startswith($prefix))) | .number' "$tmp/history" > "$tmp/issues" || return 1
+  while read -r number; do
+    count="$(comments "$repo" "$number" | jq '[.[] | select((.body // "") | test("^codex-cli: (bounced|blocked)(\\r?\\n|$)"))] | length')" || return 1
+    total=$((total + count))
+  done < "$tmp/issues"
+  echo "$total"
+}
+
+order() {
+  local model number open older
+  model="$(awk '$1=="codex-model:" {print $2; exit}' "$tmp/estimate")"
+  {
+    printf 'codex-cli: build\nBranch: feat/%s\nPR title: %s: %s\nPlan: %s\nModel: %s\nChain: 1\n\n' \
+      "$branch" "$id" "$title" "$plan" "${model:-astra}"
+    cat "$tmp/work"
+  } > "$tmp/order"
+  if [ "$DRY" = 1 ]; then cat "$tmp/order"; return; fi
+  number="$(jq -n --arg title "$id: $title" '{title:$title,labels:["codex-cli"]}' |
+    ghx api "repos/$repo/issues" -X POST --input - --jq .number)" || return 1
+  [[ "$number" =~ ^[0-9]+$ ]] || return 1
+  if ! ghx api "repos/$repo/issues/$number/comments" -X POST -F "body=@$tmp/order" >/dev/null; then
+    release_issue "$repo" "$number"
+    return 1
+  fi
+  open="$(open_orders)" || return 1
+  older="$(jq -r --argjson n "$number" '[.[].number | select(. < $n)] | min // empty' <<< "$open")" || return 1
+  if [ -n "$older" ]; then
+    ghx api "repos/$repo/issues/$number" -X PATCH -f state=closed -f body="Duplicate of #$older" >/dev/null
+  fi
+}
+
+# Include outcomes being posted by another tick. The repo loop disables globbing.
+has_pending() (
+  set +f
+  for f in "$PENDING"/* "$PENDING"/.sending.*; do
+    [ -f "$f" ] || continue
+    read -r pending_repo _ < "$f" || return 0
+    [ "$pending_repo" != "$1" ] || return 0
+  done
+  return 1
+)
+
+chain_repo() {
+  local repo="$1" clone def ref id state title next plan branch story count
+  has_pending "$repo" && return 0
+  clone="$WORK_DIR/repos/${repo//\//_}"
+  mkdir -p "$WORK_DIR/repos" || return 1
+  if [ ! -d "$clone/.git" ]; then
+    gitc clone --quiet "$GIT_BASE/$repo.git" "$clone" || return 1
+  fi
+  gitc -C "$clone" fetch --quiet --prune origin || return 1
+  def="$(ghx api "repos/$repo" --jq .default_branch)" || return 1
+  ref="origin/$def"
+  git -C "$clone" remote set-head origin "$def" || return 1
+  # status also fetches with plain git. Give that fetch gh's credentials only in this process tree.
+  (cd "$clone" && GH_TOKEN="$TOKEN" GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
+    GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='!gh auth git-credential' \
+    "$BIN/status" --tsv) > "$tmp/board" 2> "$tmp/err" || return 1
+  if grep -i warning "$tmp/err" >/dev/null || awk -F '\t' '
+    $2 ~ /^(unknown|in-progress|in-review|changes-requested|approved|escalated|needs-replan)$/ {busy=1}
+    END {exit !busy}' "$tmp/board"; then return 0; fi
+  grep -q $'\tplanned\t' "$tmp/board" || return 0
+  list 'pulls?state=open' > "$tmp/open" || return 1
+  jq -e 'length==0' "$tmp/open" >/dev/null || return 0
+  open_orders > "$tmp/open" || return 1
+  jq -e 'length==0' "$tmp/open" >/dev/null || return 0
+
+  git -C "$clone" show "$ref:AGENTS.md" > "$tmp/settings" || return 1
+  : > "$tmp/human"; : > "$tmp/attack"
+  awk -F '`' -v dir="$tmp" '
+    /^## / {on=($0 ~ /^## Team settings/)}
+    on && /Human-only paths/ {for(i=2;i<=NF;i+=2) print $i > (dir "/human")}
+    on && /(Adversarial|Human-merge) paths/ {for(i=2;i<=NF;i+=2) print $i > (dir "/attack")}' "$tmp/settings" || return 1
+  git -C "$clone" ls-tree -r --name-only "$ref" -- .team/backlog/ > "$tmp/stories" || return 1
+  local have_history=0
+  while IFS=$'\t' read -r id state title next plan; do
+    [ "$state" = planned ] || continue
+    [[ "$id" =~ ^[A-Za-z0-9]+$ && "$plan" =~ ^[A-Za-z0-9._/-]+$ && "$plan" != *..* ]] || continue
+    branch="${plan##*/}"; branch="${branch%.md}"
+    [[ "$branch" == "$id-"* ]] || continue
+    story="$(awk -F / -v prefix="$id-" 'index($NF,prefix)==1 && /\.md$/ {print; exit}' "$tmp/stories")"
+    [ -n "$story" ] || continue
+    git -C "$clone" show "$ref:$story" > "$tmp/story" || return 1
+    git -C "$clone" show "$ref:$plan" > "$tmp/plan" || return 1
+    eligible || continue
+    if [ "$have_history" = 0 ]; then
+      list 'issues?state=all&per_page=100' > "$tmp/history" || return 1
+      have_history=1
+    fi
+    count="$(stops)" || return 1
+    if [ "$count" -ge 2 ]; then
+      if [ "$DRY" = 0 ]; then
+        printf '%s\t%s\t%s\tblocked: chain stopped after %s outcomes\t-\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$repo" "$id" "$count" >> "$RUNS_LOG"
+      fi
+      continue
+    fi
+    order
+    return
+  done < "$tmp/board"
+}
+
+set -f
+seen=" "
+for r in $REPOS; do
+  case "$seen" in *" $r "*) continue ;; esac
+  seen="$seen$r "
+  chain_repo "$r" || log "chain: skipped $r after error"
+done
