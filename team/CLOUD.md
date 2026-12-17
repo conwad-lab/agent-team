@@ -20,7 +20,7 @@ Claude judges except under [W8]. Codex attacks. [T1] The plan's **Estimate** nam
 2. **Architect.** Read the code, run the **Baseline**, write the plan. Too big → `verdict: needs-split`; split it as PO. [F2]
 3. **Start the Builder** with only the repo, the story and plan paths, and "follow `team/READING.md` § cloud builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings: default 1, at most 2; see `SETUP.md` step 9). Apply its conditions before starting a second story and when either merges. [F4]
 3a. **Plan attack** when the plan's Files touch **Adversarial paths** or **Human-merge paths**, or for a `Rulebook story.`: Codex attacks the plan first (§ Builder 0). The Coordinator answers each M and S on its own line under the plan's `## Plan attack` (`changed in plan` or `disputed — <reason>`) and says go. [F5]
-4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `team/READING.md` § cloud judge". [F6] Under `Auto-merge: codex-judged` (`SETUP.md` § Walls in full), the Coordinator skips the Judge and marks eligible **Codex-judged paths** PRs ready once the Builder's Outcome holds and Codex's review is clean. [W8]
+4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `team/READING.md` § cloud judge". [F6] Human-merge, Guard, rulebook and settings PRs merge on agreement. Under `codex-judged` without `agreed`, skip the Judge and mark eligible PRs ready after clean Codex review and Builder Outcome (`SETUP.md` § Walls in full). [W8]
 5. **Judge** rules: `request-changes` wakes the Builder; `approve` → merge or card (§ Judge 5); `escalate` → the Coordinator writes the Operatör line and puts the dispute to the human. [F7]
 6. **After merge** the Coordinator checks the `## Signal` by the next routine run and logs one line: seen, not seen, or not yet measurable. A PR closed unmerged gets a Log line with the reason. [F8]
 
@@ -49,10 +49,10 @@ Skip the Judge under [W8] (including board PRs, except refusals and samples) whe
 3. **Rule on Codex**: each answered finding and each Builder dispute is `valid — fixed`, `valid — still open` (your Must fix) or `not valid — <reason>`. Then attack what Codex did not cover; on a Codex-built PR, read the whole diff. [J4]
 4. Write `.team/reviews/NNN-slug.md` from the template, commit it to the PR branch, push, post it with `gh pr review <n> --comment`. [J5]
 5. **On approve**. Pin the head you reviewed; wait for pending checks, never hand a PR to the human for them; send a failing check or a conflict back as the one Must fix. [J6]
-   - **Exceptions** (§ Human approval) never merge on your word or on agreement: message the Coordinator `NNN approved, needs the human: <exception>` and act on § Human approval 4. [J7]
+   - **Exceptions** (§ Human approval) stop this PR. Tell the Coordinator why. Human-merge, Guard, rulebook and settings PRs merge on agreement, including enabling `codex-judged` without a card. [J7]
    - **Sync gate**, every route: while another story is in flight or has merged since this branch was cut, ask only for a head that contains the default branch (`git merge-base --is-ancestor origin/<default> <sha>` after a fetch), checked right before posting; else `request-changes` "merge main". If the strict ruleset refuses a racing merge, gate again when the workflow's comment wakes you. [J8]
-   - **On your word** under `merge: auto`, outside **Human-merge paths** and rulebook stories: `Judge approve, head <sha>` with `agent-team-merge: <sha>`. [J9]
-   - **On agreement** for **Human-merge paths**, a `Rulebook story.` and `merge: human`, only when (a) you approve with no Must or Should fix open, (b) you ruled no Codex P0/P1 or M/S `not valid` and upheld no dispute of one, (c) a Codex review finished on the last commit outside `.team/reviews/**` with no new P0/P1 or M/S, none there failed or timed out, (d) the checks hold as in step 2: `Merge on agreement: Judge approve, Codex <link>, head <sha>` with `agent-team-merge: <sha>`. Under **Auto-merge:** a release bump (`release`) or a green rule change (`rules`) gets no line: your review, posted on the head with the line `verdict: approve`, is the verdict; without `.team/`, also comment `Judge review posted, head <sha>`. On `Merged by agent-team-merge`, message the Coordinator `NNN merged on agreement`. [J10]
+   - **On your word** under `merge: auto` outside [J7] and `agreed`: `Judge approve, head <sha>` with `agent-team-merge: <sha>`. [J9]
+   - **On agreement** for Human-merge, Guard, rulebook and settings PRs, `merge: human` and `agreed`, only when (a) you approve with no Must or Should fix open, (b) you ruled no Codex P0/P1 or M/S `not valid` and upheld no dispute of one, (c) a Codex review finished on the last commit outside `.team/reviews/**` with no new P0/P1 or M/S, none there failed or timed out, (d) the checks hold as in step 2: `Merge on agreement: Judge approve, Codex <link>, head <sha>` with `agent-team-merge: <sha>`. Under **Auto-merge:** a release bump (`release`), green rule change (`rules`) or non-bump (`agreed`) gets no line: your review, posted on the head with the line `verdict: approve`, is the verdict; without `.team/`, also comment `Judge review posted, head <sha>`. On `Merged by agent-team-merge`, message the Coordinator `NNN merged on agreement`. [J10]
 6. **Escalate** a Must or Should fix still disputed after your third round: message the Coordinator. [J11]
 
 ## Data changes
@@ -68,12 +68,11 @@ Skip the Judge under [W8] (including board PRs, except refusals and samples) whe
 
 ## Human approval
 
-What the Coordinator would recommend merging merges without the human (§ Judge 5), rule changes included. The human gets a **decision card** only for: [H1]
-- a disagreement: the Judge ruled a Codex P0/P1 or M/S finding `not valid`;
-- no finished Codex review on the last commit outside `.team/reviews/**`: there is no fallback. Stopped only by the quota, a PR (data aside) waits without a card;
-- a diff on **Human-only paths**, where law, a contract or the repo's own rules require a named human's yes (board PRs excepted);
-- a red rule change: a `Rulebook story.` that touches a wall the merge workflow's `rules` class lists (`SETUP.md` § Walls in full);
-- an escalation.
+These exceptions stop this PR. Other work continues. [H1]
+- The Judge ruled a Codex P0/P1 or M/S `not valid`. The PR waits.
+- No finished Codex review on the last commit outside `.team/reviews/**`. Wait without a card (data changes follow [D5]).
+- **Human-only paths** require a decision card for a named human's approval under law, contract or customer data requirements.
+- An escalation.
 
 1. **Card log.** Every card about a PR is logged on the PR when posted and when answered (`SETUP.md` § Walls in full, Decision cards). [H2]
 2. One card per PR, `Merga #<n>: <title>?`, with at most five lines: `Varför du: <the wall or the disagreement>`, what changes for a user, the Judge's and Codex's results, the PR link and the head's short sha as read when posting. Options **Merga** (recommended when the Judge approved) and **Vänta**; waiting PRs may share a card. [H3]
@@ -100,7 +99,7 @@ One scheduled routine per project, daily. Its first run each week reads the **Si
 
 **Memory**, in that first run after the retro, follows `team/MEMORY-UPKEEP.md`. [R9]
 
-**Sample** green rule and `(codex-judged)` merges weekly per `SETUP.md` § Walls in full, Sample and pause (first digest, 14-day pause). [R13]
+**Sample** green rule, `(agreed)` and `(codex-judged)` merges weekly per `SETUP.md` § Walls in full, Sample and pause (first digest, 14-day pause). [R13]
 
 ## What reaches the human
 
@@ -124,7 +123,7 @@ The human sets these up, in full in `team/SETUP.md`; no agent changes them.
 
 - **Main ruleset** on every team repo's default branch, `main: PR only`, empty bypass list (admins included): PR only (0 approvals, squash), required checks green, no force-push, no deletion. [W1]
 - **Board PRs.** The Coordinator writes board files (`.team/backlog/`, `.team/plans/`, `.team/ORDER.md`, its lines in `.team/PAPERCUTS.md`) by one `board: <what>` PR per turn from `board/YYYY-MM-DD-<slug>`. It lists the head's paths with `git diff --no-renames --name-only origin/<default>...<sha>`; all board files and checks passing → a Judge thread (§ Judge 0). No `@codex review`, no review file, never a card. Anything else in the diff: closed, and the change takes the story flow. [W2]
-- **Merge workflow.** No agent session runs a merge. `.github/workflows/agent-team-merge.yml` squash-merges on a comment line `agent-team-merge: <40-hex head sha>` by the repo owner or `AGENT_ACCOUNT`, on the conditions in `team/SETUP.md`; its job `auto` merges unasked a release bump (`Auto-merge: release`) [W6] and a green rule change (`rules`), unless paused [W7]. It comments `Merged by agent-team-merge` or why not; a Judge that sees neither within 15 minutes tells the Coordinator `NNN merge workflow did not run`, who writes the Operatör line or the runner card. [W3]
+- **Merge workflow.** No agent session runs a merge. `.github/workflows/agent-team-merge.yml` squash-merges on a comment line `agent-team-merge: <40-hex head sha>` by the repo owner or `AGENT_ACCOUNT`, on the conditions in `team/SETUP.md`; its job `auto` merges unasked a release bump (`Auto-merge: release`) [W6] and a green rule change (`rules`), unless paused [W7]. `agreed` covers non-bumps on agreement [W9]. It comments `Merged by agent-team-merge` or why not; a Judge that sees neither within 15 minutes tells the Coordinator `NNN merge workflow did not run`, who writes the Operatör line or the runner card. [W3]
 - **Deny rules** from `assets/root/.claude/settings.json`, merged into the repo's `.claude/settings.json`: pushes to `main`/`master`, force-pushes, `gh pr merge --admin`, `gh api` on protection or rulesets. [W4]
 - **Agent account** (optional): a machine user owned by the human with the **Write** role, named in `agent-account:`; its token never lives in a repo, the rulebook or a cloud environment. [W5]
 
