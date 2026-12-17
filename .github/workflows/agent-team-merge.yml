@@ -257,12 +257,34 @@ jobs:
             files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.status, .filename, (.previous_filename // "")] | @tsv') || { echo "could not list the files of #$PR"; exit 1; }
             [ "$(grep -c . <<<"$files")" -lt 3000 ] || later "the PR lists 3000 files, so GitHub may not show them all: not a release bump"
             infiles() { awk -F'\t' -v p="$1" '$2 == p || $3 == p {f=1} END {exit !f}' <<<"$files"; }
+            # codex-judged first: when every changed path is on Codex-judged paths, agreed does not shadow it (Codex M1 on relationsmodellen-site #108)
+            cjfit=""
+            if [ -n "$AM_CODEX" ] && [ -n "$allowed" ] && [ -n "$files" ]; then
+              cjfit=1
+              while IFS= read -r n; do
+                [ -n "$n" ] || continue
+                m=""
+                while IFS= read -r p; do if [ -n "$p" ] && [[ $n == $p ]]; then m=1; break; fi; done <<<"$allowed"
+                [ -n "$m" ] || { cjfit=""; break; }
+                # a path the codexj checks would refuse stays with agreed (Codex on agent-team #82): walls, protected files, Guard and the three protected lists
+                case "$n" in
+                  .github|*/.github|.github/*|*/.github/*|.claude|*/.claude|.claude/*|*/.claude/*|REVIEW.md|.gitmodules|assets/cloud/main-ruleset.json|"$SUB"|"$SUB"/*|.team/reviews/*|AGENTS.md|assets/root/AGENTS.md|.team/team.md|team/CLOUD.md|team/SETUP.md) cjfit=""; break ;;
+                esac
+                for key in 'Guard paths' 'Human-merge paths' 'Adversarial paths' 'Human-only paths'; do
+                  while IFS= read -r p; do
+                    [ -n "$p" ] || continue
+                    if [[ $n == $p ]] || [[ $p == */ && $n == "$p"* ]] || [[ $n == "$p"/* ]]; then cjfit=""; break 2; fi
+                  done <<<"$(globs <<<"$(value "$key" <<<"$ts")")"
+                done
+                [ -n "$cjfit" ] || break
+              done <<<"$(awk -F'\t' '{print $2; if ($3 != "") print $3}' <<<"$files")"
+            fi
             # 0. Submodule moves take precedence over agreed, then title and path classes.
             home=""; PAUSE=.team/automerge-pause
             if awk -F'\t' -v s="$SUB" -v agreed="$AM_AGREED" '$2 == s || (agreed && $3 == s) {f=1} END {exit !f}' <<<"$files"; then
               [ -n "$AM_RELEASE" ] || later "the submodule moves and Auto-merge on $defb does not list release"
               class=release
-            elif [ -n "$AM_AGREED" ] || grep -qE '^([0-9A-Za-z]+: )?Rulebook story\.' <<<"$title"; then
+            elif { [ -n "$AM_AGREED" ] && [ -z "$cjfit" ]; } || grep -qE '^([0-9A-Za-z]+: )?Rulebook story\.' <<<"$title"; then
               [ -n "$AM_RULES$AM_AGREED" ] || later "the submodule $SUB does not move: not a release bump"
               regular=rules
               [ -z "$AM_AGREED" ] || regular=agreed
