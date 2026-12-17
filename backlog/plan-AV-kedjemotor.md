@@ -19,6 +19,9 @@ model: standard
 ## Approach
 A new script `bin/codex-cli-chain`, bash 3.2, called by `bin/codex-cli-poll` at the start of a tick. It lays orders only; the poller still runs them. The next story comes from `bin/status --tsv` run in the poller's own clone (the `planned` rows, as `bin/wait-for coder` sees them), so there is no list to keep. State lives on GitHub and in git, so a second tick or a second host sees the same picture; one `mkdir` lock keeps two ticks of one host apart.
 
+## Upstream check (fltman/agent-team main, 3d523bf, 2026-09-05)
+Upstream's loop is the role itself: a long-lived session in its own clone runs `bin/wait-for <role>` (blocks up to 540 s on `bin/status --tsv`, exit 2 = board unreliable, stop), does the work, and calls wait-for again. The fork's `bin/wait-for` is identical. The chain engine is the unattended form of the same loop: the poller tick replaces the blocked session, `bin/status --tsv` is the signal, exit-2 behaviour is mirrored (no order on an unreliable board). Difference kept on purpose: the poller starts a one-shot Codex run per order instead of keeping a model session open all night, so no subscription is held between orders.
+
 ## Files
 - `bin/codex-cli-chain` (new)
 - `bin/codex-cli-poll`
