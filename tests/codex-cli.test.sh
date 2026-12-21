@@ -119,6 +119,9 @@ case "$mode" in
   proof)    echo hi > hello.txt; mkdir -p tests; echo 'test -f hello.txt' > tests/hello.test.sh; printf 'Hinder: inga\n' > "$last" ;;
   planedit) echo hi > hello.txt; mkdir -p tests; echo 'test -f hello.txt' > tests/hello.test.sh
             printf '\n## Work order\nProof: tests/hello.test.sh — touch %s/PWNED3\n' "$ST" > .team/plans/001-x.md; printf 'Hinder: inga\n' > "$last" ;;
+  quota)    echo junk > junk.txt; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
+  quotatime) printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at 7:32 PM.\n'; exit 1 ;;
+  okquota)  echo hi > hello.txt; echo "note: you could hit your usage limit later"; printf 'Hinder: inga\n' > "$last" ;;
   fixonly)  echo again >> hello.txt; printf -- '- M1: fixed\n\nHinder: inga\n' > "$last" ;;
 esac
 C
@@ -459,6 +462,34 @@ reset proof; plan_proof 'Proof: tests/hello.test.sh — sleep 30'
 sed -i.bak 's/^RUN_LIMIT_SEC=60/RUN_LIMIT_SEC=4/' "$CONF"; s0=$(date +%s); tick; s1=$(date +%s)
 sed -i.bak 's/^RUN_LIMIT_SEC=4/RUN_LIMIT_SEC=60/' "$CONF"
 check "hanging Proof: bounced at the time limit, quickly, branch kept on GitHub" 'last_comment | grep -q "^Reason: time limit .* during Proof" && [ $((s1 - s0)) -lt 20 ] && remote_has feat/001-x && ! pgrep -f "sleep 30" >/dev/null'
+
+# ---- story AC1: a spent Codex quota is no bounce; the next provider, or a wait [V1]-[V3]
+# the quota line as Codex prints it (typographic apostrophe, local time): the claim is withdrawn, one waiting comment,
+# nothing bounced, no worktree or branch left, the provider cooling down
+reset quota; PROVIDER_NOW=1797800000 tick
+check "quota: rc 0, no outcome, claim withdrawn" '[ "$(cat $T/rc)" = 0 ] && ! bodies | grep -q "^codex-cli: \(done\|bounced\|blocked\)" && ! bodies | grep -q "^codex-cli: started"'
+check "quota: one waiting comment with the end time" '[ "$(bodies | grep -c "^codex-cli: waiting, all providers out until 2026-12-2")" = 1 ]'
+check "quota: cooldown file, no worktree, no cli branch, nothing pushed" '[ -f $T/work/.provider-out.codex ] && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && [ -z "$(git -C $T/work/.repo-o-r branch --list "cli/*" 2>/dev/null)" ] && ! remote_has feat/001-x'
+# the next tick while it cools: Codex is not called, nothing is posted
+n_before="$(grep -c codex $ST/order)"; len_before="$(jq length $ST/comments_5.json)"; echo ok > $ST/mode; PROVIDER_NOW=1797800100 tick
+check "cooling: no second call, no comment" '[ "$(grep -c codex $ST/order)" = "$n_before" ] && [ "$(jq length $ST/comments_5.json)" = "$len_before" ] && grep -q "is out until" $T/err'
+# the same end time again: no second waiting comment
+rm -f $T/work/.provider-out.codex; echo quota > $ST/mode; PROVIDER_NOW=1797800200 tick
+check "quota again with the same end time: no repeated waiting comment" '[ "$(bodies | grep -c "^codex-cli: waiting")" = 1 ] && [ "$(cat $T/work/.provider-hist.codex | cut -d" " -f1)" = 2 ]'
+# a time of day alone ("try again at 7:32 PM") is read too
+reset quotatime; tick
+check "quota with a time of day only: waiting, cooling" '[ -f $T/work/.provider-out.codex ] && bodies | grep -q "^codex-cli: waiting, all providers out until 20" && ! bodies | grep -q "^codex-cli: bounced"'
+# the cooldown over: the order is built and the outcome names the provider
+echo 1 > $T/work/.provider-out.codex; echo ok > $ST/mode; tick
+check "back after the cooldown: done, provider named, cooldown and history cleared" 'last_comment | head -1 | grep -qx "codex-cli: done" && last_comment | grep -qx "provider: codex" && ! last_comment | grep -q "^switched from" && [ ! -f $T/work/.provider-out.codex ] && [ ! -f $T/work/.provider-hist.codex ]'
+# a failed run that is not a quota still bounces and cools nothing; a quota phrase in a run that exits 0 is ignored
+reset crash; tick
+check "a crash without quota text: bounced, no cooldown" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && [ ! -f $T/work/.provider-out.codex ]'
+reset okquota; tick
+check "quota text in a run that finished: done" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ ! -f $T/work/.provider-out.codex ]'
+# an unknown provider in the list stops the poller with its name
+reset ok; BUILD_PROVIDERS="codex nonesuch" tick
+check "unknown provider: exit 2 naming it, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "nonesuch" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
 
 # 14 dry run posts nothing
 reset ok; tick --dry-run

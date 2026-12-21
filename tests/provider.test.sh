@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# tests for bin/provider-lib: pick order, cooldown (named end time, fallback doubling), the quota pattern table, the
+# two clock formats Codex prints, provider_chain. Run: bash tests/provider.test.sh
+set -u
+SKILL="$(cd "$(dirname "$0")/.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+fail=0; n=0
+ok()  { n=$((n+1)); echo "ok $n - $1"; }
+nok() { n=$((n+1)); fail=1; echo "not ok $n - $1"; }
+check() { if eval "$2"; then ok "$1"; else nok "$1"; fi; }
+export WORK_DIR="$T/work"; mkdir -p "$WORK_DIR"
+# shellcheck disable=SC1091
+. "$SKILL/bin/provider-lib"
+NOW=1797800000; export PROVIDER_NOW=$NOW   # 2026-12-20 20:53 UTC
+
+check "provider_known: codex yes, foo no" 'provider_known codex && ! provider_known foo'
+check "pick: first of the list" '[ "$(provider_pick "codex")" = codex ]'
+
+# the quota table
+printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at 7:32 PM.\n' > "$T/q1"
+printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade. try again at Dec 22nd, 2026 12:21 AM.\n' > "$T/q2"
+printf 'test failed: expected 429 items\nnpm ERR! code 1\n' > "$T/q3"
+check "quota table: both Codex lines hit, a test failure does not" 'provider_quota codex "$T/q1" && provider_quota codex "$T/q2" && ! provider_quota codex "$T/q3" && ! provider_quota codex "$T/missing"'
+
+# the clock formats
+E1="$(TZ=UTC provider_parse_clock 'Dec 22nd, 2026 12:21 AM.')"
+check "clock: date and time (UTC host)" '[ "$E1" = 1797898860 ]'
+check "clock: ordinals 1st 2nd 3rd 4th" '[ -n "$(provider_parse_clock "Jan 1st, 2027 1:05 PM")" ] && [ -n "$(provider_parse_clock "Jan 2nd, 2027 1:05 PM")" ] && [ -n "$(provider_parse_clock "Jan 3rd, 2027 1:05 PM")" ] && [ -n "$(provider_parse_clock "Jan 4th, 2027 1:05 PM")" ]'
+unset PROVIDER_NOW
+E2="$(provider_parse_clock '7:32 PM')"; REAL=$(date +%s)
+check "clock: a time of day is today or tomorrow, never in the past" '[[ "$E2" =~ ^[0-9]+$ ]] && [ "$E2" -gt "$REAL" ] && [ "$E2" -le $((REAL + 86400)) ]'
+check "clock: nonsense gives nothing" '[ -z "$(provider_parse_clock "soon")" ]'
+export PROVIDER_NOW=$NOW
+
+# the named end time wins; the one in the output is used
+printf 'You have hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n' > "$T/q"
+END="$(provider_cool codex "$T/q")"
+check "cool: the named end time, cooling, not picked" '[ "$END" = "$(provider_reset_epoch "$T/q")" ] && [ "$END" -gt $NOW ] && provider_cooling codex && [ -z "$(provider_pick codex)" ]'
+check "earliest: the end time of the cooling provider" '[ "$(provider_earliest "codex")" = "$END" ]'
+check "iso: UTC minute" '[[ "$(provider_iso "$END")" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$ ]]'
+provider_ok codex
+check "ok: cooldown and history cleared" '! provider_cooling codex && [ ! -f "$WORK_DIR/.provider-hist.codex" ] && [ "$(provider_pick codex)" = codex ]'
+
+# no end time in the output: PROVIDER_COOLDOWN_MIN, doubled for each hit in a row, at most 360
+: > "$T/none"; export PROVIDER_COOLDOWN_MIN=60
+E_1="$(provider_cool codex "$T/none")"
+check "fallback: 60 minutes" '[ "$E_1" = $((NOW + 3600)) ]'
+rm -f "$WORK_DIR/.provider-out.codex"   # the cooldown ends; the history stays
+E_2="$(provider_cool codex "$T/none")"
+check "fallback: quota, expiry, quota doubles to 120" '[ "$E_2" = $((NOW + 7200)) ]'
+E_3="$(provider_cool codex "$T/none")"; E_4="$(provider_cool codex "$T/none")"; E_5="$(provider_cool codex "$T/none")"
+check "fallback: 240, then 360 and no more" '[ "$E_3" = $((NOW + 14400)) ] && [ "$E_4" = $((NOW + 21600)) ] && [ "$E_5" = $((NOW + 21600)) ]'
+PROVIDER_NOW=$((NOW + 90000)); export PROVIDER_NOW
+E_6="$(provider_cool codex "$T/none")"
+check "fallback: a hit over 6 hours after the last starts again at 60" '[ "$E_6" = $((PROVIDER_NOW + 3600)) ]'
+PROVIDER_NOW=$NOW; export PROVIDER_NOW
+provider_ok codex
+echo notanumber > "$WORK_DIR/.provider-out.codex"
+check "a damaged cooldown file is removed, not trusted" '! provider_cooling codex && [ ! -f "$WORK_DIR/.provider-out.codex" ]'
+echo $((NOW - 5)) > "$WORK_DIR/.provider-out.codex"
+check "an expired cooldown file is removed" '! provider_cooling codex && [ ! -f "$WORK_DIR/.provider-out.codex" ]'
+
+# provider_chain with fake backends: one try each, the next on quota, none left, no switch on another failure.
+# provider_known only knows codex, so the chain is driven with pick lists of the same name where it matters and with a
+# precheck function for the second provider.
+calls=""
+fake_run() { calls="$calls $1"; case "$FAKE_MODE" in quota) printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1 ;; red) printf 'tests red\n' > "$OUT"; CRC=1 ;; ok) : > "$OUT"; CRC=0 ;; esac; KILLED=""; }
+resets=0; fake_reset() { resets=$((resets + 1)); }
+OUT="$T/out"; provider_ok codex
+FAKE_MODE=quota; calls=""; provider_chain "codex" fake_run fake_reset; rc=$?
+check "chain: the only provider hits quota: none left, cooling, reset once" '[ "$rc" = 1 ] && [ "$calls" = " codex" ] && provider_cooling codex && [ "$resets" = 1 ] && [ -z "$PROVIDER_USED" ]'
+calls=""; provider_chain "codex" fake_run fake_reset; rc=$?
+check "chain: a cooling provider is not called" '[ "$rc" = 1 ] && [ -z "$calls" ]'
+provider_ok codex; FAKE_MODE=red; calls=""; provider_chain "codex" fake_run fake_reset; rc=$?
+check "chain: a failure that is no quota ends the chain, cools nothing" '[ "$rc" = 0 ] && [ "$PROVIDER_USED" = codex ] && ! provider_cooling codex'
+# two names: the second is any name the pick accepts; provider_pick is list-driven, provider_known is the caller's check
+provider_ok codex; FAKE_MODE=quota; calls=""
+fake_run2() { calls="$calls $1"; if [ "$1" = codex ]; then printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1; else : > "$OUT"; CRC=0; fi; KILLED=""; }
+provider_chain "codex second" fake_run2 fake_reset; rc=$?
+check "chain: quota moves on to the next provider, which finishes" '[ "$rc" = 0 ] && [ "$calls" = " codex second" ] && [ "$PROVIDER_USED" = second ] && [ "$PROVIDER_FROM" = codex ]'
+provider_ok codex; provider_ok second
+provider_precheck_second() { return 1; }
+calls=""; provider_chain "second codex" fake_run2 fake_reset; rc=$?
+check "chain: a provider whose pre-check says spent is skipped without a call" '[ "$calls" = " codex" ] && [ "$rc" = 1 ]'
+unset -f provider_precheck_second
+provider_ok codex; provider_ok second
+fake_killed() { calls="$calls $1"; printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1; KILLED="time limit"; }
+calls=""; provider_chain "codex second" fake_killed fake_reset; rc=$?
+check "chain: a run stopped by the time limit is not read as quota" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
+
+echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

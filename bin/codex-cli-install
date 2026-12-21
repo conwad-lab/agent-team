@@ -144,7 +144,7 @@ WORK_DIR="$(ask 'Arbetsmapp' "$HOME/agent-team-builds")"
 case "$WORK_DIR" in "$HOME/WebProjects"|"$HOME/WebProjects/"*|*[Vv]ault*) die "arbetsmappen får inte ligga under ~/WebProjects eller i en vault." ;; esac
 REPOS="$(ask 'Repon' "$TEAM_REPOS")"
 # the two Codex models an order may name (`Model: astra|sol`); a re-run offers the config's own values
-OLD_MODELS=""; OLD_MODEL=""; OLD_MAX=""; OLD_FREE=""; OLD_BOX=""
+OLD_MODELS=""; OLD_MODEL=""; OLD_MAX=""; OLD_FREE=""; OLD_BOX=""; OLD_PROV=""; OLD_COOL=""
 if [ -f "$CONF" ]; then
   # container mode's lines (--container wrote them, or the human) are carried over as they stand
   OLD_BOX="$(grep -E '^(CODEX_CONTAINER|CODEX_IMAGE|CODEX_CONTAINER_LIMITS|CODEX_CONTAINER_USER|CODEX_EGRESS|CODEX_EFFORT)=' "$CONF" || true)"
@@ -152,6 +152,10 @@ if [ -f "$CONF" ]; then
   OLD_MAX="$( (. "$CONF"; printf '%s' "${MAX_RUNS:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090
   OLD_FREE="$( (. "$CONF"; printf '%s' "${MIN_FREE_GB:-}") 2>/dev/null || true)"
+  # shellcheck disable=SC1090
+  OLD_PROV="$( (. "$CONF"; printf '%s' "${BUILD_PROVIDERS:-}") 2>/dev/null || true)"
+  # shellcheck disable=SC1090
+  OLD_COOL="$( (. "$CONF"; printf '%s' "${PROVIDER_COOLDOWN_MIN:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090
   OLD_MODELS="$( (. "$CONF"; printf '%s' "${MODELS:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090
@@ -168,6 +172,9 @@ MODELS_LINE="astra=$ASTRA_ID sol=$SOL_ID"
 # run slots and the disk guard: a re-run keeps the config's values; the example's defaults (2 and 10) when absent or not whole numbers
 MAX_RUNS_V="$OLD_MAX"; [[ "$MAX_RUNS_V" =~ ^[1-9][0-9]?$ ]] || MAX_RUNS_V=""
 MIN_FREE_V="$OLD_FREE"; [[ "$MIN_FREE_V" =~ ^[0-9]+$ ]] || MIN_FREE_V=""
+# the provider list and its cooldown (story AC1): a re-run keeps the config's values when they are plain names and a number
+PROV_V="$OLD_PROV"; [[ "$PROV_V" =~ ^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$ ]] || PROV_V=""
+COOL_V="$OLD_COOL"; [[ "$COOL_V" =~ ^[1-9][0-9]*$ ]] || COOL_V=""
 
 # ---- token: typed into security's own prompt, then checked against GitHub
 say ""
@@ -194,6 +201,7 @@ sed -e "s#^HOST=.*#HOST=$(esc "$HOST")#" -e "s#^WORK_DIR=.*#WORK_DIR=\"$(esc "$W
     -e "s#^KEYCHAIN_ITEM=.*#KEYCHAIN_ITEM=$ITEM#" \
     -e "s#^MODEL=.*#MODEL=$ASTRA_ID#" -e "s#^MODELS=.*#MODELS=\"$MODELS_LINE\"#" \
     ${MAX_RUNS_V:+-e "s#^MAX_RUNS=.*#MAX_RUNS=$MAX_RUNS_V#"} ${MIN_FREE_V:+-e "s#^MIN_FREE_GB=.*#MIN_FREE_GB=$MIN_FREE_V#"} \
+    ${PROV_V:+-e "s#^BUILD_PROVIDERS=.*#BUILD_PROVIDERS=\"$PROV_V\"#"} ${COOL_V:+-e "s#^PROVIDER_COOLDOWN_MIN=.*#PROVIDER_COOLDOWN_MIN=$COOL_V#"} \
     "$SRC/assets/codex-cli/codex-cli.env.example" > "$CONF"
 if [ -n "$OLD_BOX" ]; then
   { grep -v -E '^(CODEX_CONTAINER|CODEX_IMAGE)=' "$CONF" || true; printf '%s\n' "$OLD_BOX"; } > "$CONF.new" && mv "$CONF.new" "$CONF"

@@ -21,3 +21,5 @@ What this does not protect against, said plainly: Claude runs `Test before commi
 3. At the Mac, in Terminal: `bash <(curl -fsSL https://raw.githubusercontent.com/conwad-lab/agent-team/main/bin/claude-api-install)`. It asks for the host name, the work folder and the daily cap, takes the key through `security`'s hidden prompt, checks it against Anthropic, loads the launchd job `se.agent-team.claude-api` and runs one dry tick. Run it again to update. `--uninstall` removes the job, the key and the config.
 
 Logs: `~/Library/Logs/agent-team/claude-api.*.log`, one line per run in `WORK_DIR/runs.log`.
+
+The builder's own quota switch (the provider list and the cooldown) is in `team/CODEX-CLI.md` § Providers; this loop does not use it yet.

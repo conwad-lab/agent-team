@@ -48,6 +48,8 @@ ALLOW="${ALLOW:?ALLOW missing in $CONF}"
 HUMAN="${HUMAN:-Conny}"
 MODEL="${MODEL:-gpt-6.3-astra}"
 MODELS="${MODELS:-}"   # "name=id ..." an order's `Model: <name>` line may pick from; no line: MODEL
+BUILD_PROVIDERS="${BUILD_PROVIDERS:-codex}"   # providers for a build, in preference order; a spent quota moves on to the next
+PROVIDER_COOLDOWN_MIN="${PROVIDER_COOLDOWN_MIN:-60}"
 MAX_RUNS="${MAX_RUNS:-2}"           # runs at once on this host, one per repo (CODEX-CLI.md § Rules, Run limits)
 MIN_FREE_GB="${MIN_FREE_GB:-10}"    # less than this free under WORK_DIR: one run at a time
 RUN_LIMIT_SEC="${RUN_LIMIT_SEC:-$(( ${RUN_LIMIT_MIN:-45} * 60 ))}"
@@ -74,6 +76,13 @@ CODEX_EGRESS="${CODEX_EGRESS:-}"                                 # domains the c
 CODEX_EFFORT="${CODEX_EFFORT:-}"                                 # model_reasoning_effort for the container's config.toml
 CODEX_AUTH="${CODEX_AUTH:-${CODEX_HOME:-$HOME/.codex}/auth.json}"
 
+# shellcheck disable=SC1091
+. "$(dirname "$0")/provider-lib"
+[[ "$PROVIDER_COOLDOWN_MIN" =~ ^[1-9][0-9]*$ ]] || { echo "codex-cli-poll: PROVIDER_COOLDOWN_MIN must be a whole number of 1 or more, not '$PROVIDER_COOLDOWN_MIN'" >&2; exit 2; }
+for p in $BUILD_PROVIDERS; do
+  provider_known "$p" || { echo "codex-cli-poll: BUILD_PROVIDERS names '$p', which is not a provider this poller can run (team/CODEX-CLI.md § Providers)" >&2; exit 2; }
+done
+[ -n "$BUILD_PROVIDERS" ] || { echo "codex-cli-poll: BUILD_PROVIDERS is empty" >&2; exit 2; }
 [[ "$MAX_RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "codex-cli-poll: MAX_RUNS must be a whole number of 1 or more, not '$MAX_RUNS'" >&2; exit 2; }
 [[ "$MIN_FREE_GB" =~ ^[0-9]+$ ]] || { echo "codex-cli-poll: MIN_FREE_GB must be a whole number, not '$MIN_FREE_GB'" >&2; exit 2; }
 case "$WORK_DIR" in
@@ -354,6 +363,13 @@ if [ "${CHAIN:-0}" = 1 ] && [ "$DRY" = 0 ] && take_lock "$WORK_DIR/.chain.lock";
   rm -rf "$WORK_DIR/.chain.lock"
 fi
 
+# every provider of the build list is cooling down after a spent quota: no order is claimed until one is back
+if [ -z "$(provider_pick "$BUILD_PROVIDERS")" ]; then
+  until_e="$(provider_earliest "$BUILD_PROVIDERS" || true)"
+  log "every provider in BUILD_PROVIDERS ($BUILD_PROVIDERS) is out${until_e:+ until $(provider_iso "$until_e")}: no order taken"
+  exit 0
+fi
+
 # ---- find one order. Orders count only from ALLOW; claims only from ALLOW or the token's own login (the poller)
 ME="$(ghx api user --jq .login)" || { log "GitHub did not answer /user"; exit 1; }
 ALLOW_LC="$(printf '%s' "$ALLOW" | tr 'A-Z' 'a-z')"
@@ -411,6 +427,7 @@ if [ "$BOX" = 1 ] && [ "$KIND" = build ] && [[ " $CODEX_FIX_REPOS " == *" $REPO 
 fi
 START=$(date +%s)
 OUTCOME=""; REASON=""; HINDER="—"; PR_URL=""; HEAD_SHA=""; TEST_RESULT="not run"; PROOF_RESULT="not run"; TAIL=""
+PROVIDER_USED=""; PROVIDER_FROM=""; RUN_PROMPT=""; RUN_NAME=""
 RUN_MODEL="$MODEL"
 WT=""; CLONE=""; WT_GD=""; INSTALL_CMD=""
 
@@ -428,6 +445,10 @@ Test before commit: $TEST_RESULT
 Proof: $PROOF_RESULT"
   [ "$FIX_N" = 0 ] || body="$body
 Fix rounds: $FIX_N"
+  [ -z "$PROVIDER_USED" ] || body="$body
+provider: $PROVIDER_USED"
+  [ -z "$PROVIDER_FROM" ] || body="$body
+switched from $PROVIDER_FROM: quota"
   body="$body
 $HINDER
 Run: $RUN_ID, $mins min, $RUN_MODEL, order $ORDER_ID"
@@ -719,6 +740,45 @@ run_codex_once() { # PROMPT NAME
   wait "$CPID" 2>/dev/null && CRC=0 || CRC=$?
 }
 
+# ---- providers: the build runs on the first provider of BUILD_PROVIDERS that is not out; a spent quota (a failed run
+# whose output says so) moves on to the next with the work tree back at its start, and is no bounce [V1]-[V3]
+run_provider() { # NAME: runs the build with that provider; sets CRC, KILLED and OUT
+  case "$1" in
+    codex) run_codex_once "$RUN_PROMPT" "$RUN_NAME" ;;
+  esac
+}
+reset_tree() { # the work tree and Codex's last message back at the start of the run
+  if [ "$BOX" = 1 ]; then rm -rf "$RUN_DIR/tree" "$RUN_DIR/codex-home/last.md"; export_tree "$RUN_DIR/tree"
+  else git -C "$WT" reset --hard -q && git -C "$WT" clean -fdq; fi
+  rm -f "$LAST"
+}
+run_build() { # PROMPT NAME: 0 when a run ended the chain, 1 when every provider is out
+  RUN_PROMPT="$1"; RUN_NAME="$2"
+  provider_chain "$BUILD_PROVIDERS" run_provider reset_tree
+}
+wait_out() { # every provider is out before a run finished: no outcome, the order stays pending, one waiting comment
+  local e iso last
+  e="$(provider_earliest "$BUILD_PROVIDERS" || true)"; iso="$(provider_iso "${e:-$(date +%s)}")"
+  last="$(comments "$REPO" "$ISSUE" | jq -r '[.[] | select((.body // "") | test("^codex-cli: waiting"))] | sort_by(.id) | last | .body // ""' 2>/dev/null || true)"
+  case "$last" in
+    *"until $iso"*) ;;
+    *) post "$REPO" "$ISSUE" "codex-cli: waiting, all providers out until $iso
+Providers: $BUILD_PROVIDERS. The order stays pending; a later tick takes it when a provider is back.
+
+$SIGN" >/dev/null 2>&1 || log "could not post the waiting comment on $REPO#$ISSUE" ;;
+  esac
+  trap - ERR
+  rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.diff.names" "$WORK_DIR/wt/$RUN_ID.pr.json"
+  if [ -n "$RUN_DIR" ]; then box_sweep "$RUN_ID"; rm -rf "$RUN_DIR"; fi
+  if [ -n "$WT" ] && [ -n "$CLONE" ]; then
+    git -C "$CLONE" worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"
+    git -C "$CLONE" worktree prune 2>/dev/null || true
+    git -C "$CLONE" branch -D "cli/$RUN_ID" >/dev/null 2>&1 || true
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$REPO" "$ISSUE" "waiting: all providers out until $iso" "0" "$WORK_DIR/logs/$RUN_ID.*" >> "$RUNS_LOG"
+  withdraw "all providers out until $iso"
+}
+
 bounce_result() {
   if [ "$FIX_N" -gt 0 ]; then bounce_keep "$1"; else bounce "$1"; fi
 }
@@ -788,7 +848,7 @@ commit_work() { # MSG
   if [ "$BOX" = 1 ]; then git -C "$WT" reset -q --hard HEAD && git -C "$WT" clean -fdq || bounce "worktree reset failed"; fi   # the host worktree follows the commit; nothing reads its files
 }
 
-run_codex_once "$PROMPT" "$BOX_NAME"
+run_build "$PROMPT" "$BOX_NAME" || wait_out
 read_result
 if [ "$KIND" = build ]; then msg="$PR_TITLE"; else msg="$(printf '%s' "${BRANCH#feat/}" | cut -d- -f1): fix from Codex CLI order $ORDER_ID"; fi
 commit_work "$msg"
@@ -927,7 +987,7 @@ $output
   # Never accept a previous turn's Hinder line if this one writes no message.
   rm -f "$LAST" "$RUN_DIR/codex-home/last.md" || bounce "could not clear last message"
   HINDER="—"; TAIL=""
-  run_codex_once "$prompt" "$BOX_NAME-f$FIX_N"
+  run_build "$prompt" "$BOX_NAME-f$FIX_N" || bounce_keep "fix round $FIX_N: every provider is out (quota)"
   read_result
   [ "$BLOCKED" = 0 ] || bounce_keep "fix round $FIX_N blocked: $HINDER"
   commit_work "$msg (fix round $FIX_N)"
