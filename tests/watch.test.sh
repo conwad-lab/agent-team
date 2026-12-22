@@ -447,6 +447,17 @@ prepo p6 "[$(iss 1 '' | sed 's/,$//')]"
 pc p6 1 <<< "[$(cm 11 conwad-lab $((2*H)) "$ORDER")$(cm 12 conwad-lab $((H)) 'codex-cli: blocked\nHinder: the plan needs a design choice' | sed 's/,$//')]"
 run o/p6
 check "poller-down: blocked counts as a claim (Y)"       '! has "poller-down"'
+# a quota wait (AC1): the order is answered until the wait's end time (plus the poller wait), then it is a stall again
+WAITOK="codex-cli: waiting, all providers out until $(jq -rn --argjson s $((NOW + 1800)) '$s|todateiso8601' | cut -c1-16)Z"
+WAITOLD="codex-cli: waiting, all providers out until $(jq -rn --argjson s $((NOW - 3*H)) '$s|todateiso8601' | cut -c1-16)Z"
+prepo p8 "[$(iss 1 '' | sed 's/,$//')]"
+pc p8 1 <<< "[$(cm 11 conwad-lab 3000 "$ORDER")$(cm 12 conwad-lab 1500 "$WAITOK" | sed 's/,$//')]"
+run o/p8
+check "poller-down: an unexpired quota wait is no stall (AC1)"   '! has "poller-down"'
+prepo p9 "[$(iss 1 '' | sed 's/,$//')]"
+pc p9 1 <<< "[$(cm 11 conwad-lab $((4*H)) "$ORDER")$(cm 12 conwad-lab $((3*H+60)) "$WAITOLD" | sed 's/,$//')]"
+run o/p9
+check "poller-down: a wait that ended long ago is a stall again (AC1)" 'has "^o/p9	poller-down	order #1:"'
 prepo p7 "[$(iss 1 '')$(iss 2 '')$(iss 4 '' | sed 's/,$//')]"
 pc p7 1 <<< "[$(cm 11 conwad-lab $((3*H)) "$ORDER")$(cm 12 mallory $((2*H)) 'codex-cli: started x on y for 11' | sed 's/,$//')]"
 pc p7 2 <<< "[$(cm 21 conwad-lab $((2*H)) "$ORDER" | sed 's/,$//')]"

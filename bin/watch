@@ -261,10 +261,14 @@ watch_repo() {
     [ -n "$num" ] || continue
     pages "repos/$R/issues/$num/comments?per_page=100" > "$TMP/comments" || continue
     # Codex CLI orders and claims (CODEX-CLI.md [K1], [K4]): first line as the poller reads it, people only
-    jq -r --arg u "$url" --arg n "$num" '.[] | select((.user.login // "")|endswith("[bot]")|not)
+    jq -r --arg u "$url" --arg n "$num" --argjson now "$NOW" --argjson grace "$(( POLLER_AFTER * 60 ))" '.[] | select((.user.login // "")|endswith("[bot]")|not)
         | ((.body // "") | split("\n")[0] | gsub("\r"; "") | gsub("\\s+$"; "")) as $l
         | (if ($l|test("^codex-cli: (build|fix)$")) then "order"
-           elif ($l|test("^codex-cli: (started|done|blocked|bounced)(\\s|$)")) then "claim" else empty end) as $k
+           elif ($l|test("^codex-cli: (started|done|blocked|bounced)(\\s|$)")) then "claim"
+           elif ($l|test("^codex-cli: waiting, all providers out until ")) and
+                (try (($l | capture("until (?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z").t + ":00Z" | fromdateiso8601) + $grace > $now) catch false)
+             then "claim"   # a quota wait (CODEX-CLI.md § Providers) answers its order until its end time, plus the poller wait
+           else empty end) as $k
         | [(.created_at|fromdateiso8601), $k, (.user.login|ascii_downcase), $n, "\($u)#issuecomment-\(.id)", .id] | @tsv' "$TMP/comments" >> "$TMP/poller" || true
     [ "$istate" = open ] || continue
     # a new issue's body is a request only when Codex reacted to the issue (it launched the task);
