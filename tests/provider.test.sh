@@ -88,4 +88,14 @@ fake_killed() { calls="$calls $1"; printf 'You have hit your usage limit.\n' > "
 calls=""; provider_chain "codex second" fake_killed fake_reset; rc=$?
 check "chain: a run stopped by the time limit is not read as quota" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
 
+# another run's quota hit, recorded while this run was going, is not cleared by this run's success
+provider_ok codex
+slow_ok() { calls="$calls $1"; PROVIDER_NOW=$((NOW + 60)) provider_cool codex "$T/none" >/dev/null; : > "$OUT"; CRC=0; KILLED=""; }
+provider_chain "codex" slow_ok fake_reset; rc=$?
+check "chain: a success keeps a cooldown recorded by another run during it" '[ "$rc" = 0 ] && [ -f "$WORK_DIR/.provider-out.codex" ] && [ -f "$WORK_DIR/.provider-hist.codex" ]'
+PROVIDER_NOW=$((NOW + 120)); export PROVIDER_NOW
+provider_ok codex $((NOW + 200))
+check "ok: a hit before the run began is cleared" '[ ! -f "$WORK_DIR/.provider-hist.codex" ]'
+PROVIDER_NOW=$NOW
+
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

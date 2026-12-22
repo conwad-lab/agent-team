@@ -107,8 +107,16 @@ provider_cool() {
   echo "$end"
 }
 
-# provider_ok NAME: a finished run clears the cooldown and the history
-provider_ok() { rm -f "$(provider_out_file "$1")" "$(provider_hist_file "$1")"; }
+# provider_ok NAME [STARTED]: a finished run clears the cooldown and the history, unless a quota hit was recorded at or
+# after STARTED (the epoch the run began): another run's newer hit is not this run's to clear
+provider_ok() {
+  local n last
+  if [[ "${2:-}" =~ ^[0-9]+$ ]] && [ -f "$(provider_hist_file "$1")" ]; then
+    read -r n last < "$(provider_hist_file "$1")" || true
+    [[ "$last" =~ ^[0-9]+$ ]] && [ "$last" -ge "$2" ] && return 0
+  fi
+  rm -f "$(provider_out_file "$1")" "$(provider_hist_file "$1")"
+}
 
 # provider_earliest LIST: the earliest epoch any cooling provider of LIST is back; nothing when none is cooling
 provider_earliest() {
@@ -131,11 +139,12 @@ provider_iso() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1
 # Sets PROVIDER_USED (the provider whose run ended the chain) and PROVIDER_FROM (the one before it that hit its quota).
 # Returns 0 when a run ended the chain, 1 when no provider is left (all cooling, or all just hit their quota).
 provider_chain() {
-  local left="$1" p rest q
+  local left="$1" p rest q t0
   PROVIDER_USED=""; PROVIDER_FROM=""
   while :; do
     p="$(provider_pick "$left")"
     [ -n "$p" ] || return 1
+    t0="$(provider_now)"
     "$2" "$p"
     if [ "${CRC:-0}" != 0 ] && [ -z "${KILLED:-}" ] && provider_quota "$p" "$OUT"; then
       provider_cool "$p" "$OUT" >/dev/null
@@ -145,7 +154,7 @@ provider_chain() {
       continue
     fi
     PROVIDER_USED="$p"
-    [ "${CRC:-0}" != 0 ] || provider_ok "$p"
+    [ "${CRC:-0}" != 0 ] || provider_ok "$p" "$t0"
     return 0
   done
 }
