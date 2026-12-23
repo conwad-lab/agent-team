@@ -1,25 +1,22 @@
 #!/usr/bin/env bash
-# bin/model-review <family: gemini|claude> <owner/repo> <pr>
-# Reviews a PR's current head with another model family than the builder's and posts the review receipt that the
-# merge workflow counts in place of Codex's (team/SETUP.md § Walls in full, Model review; rule [J11]).
-# Run it as the account named in the repo variable GEMINI_REVIEWER (gemini) or CLAUDE_REVIEWER (claude), never the builder's.
-# REVIEW_CMD reads the prompt on stdin and prints the review; default for gemini: agy headless with GEMINI_MODEL.
+# bin/model-review <owner/repo> <pr>
+# Runs on the host (agy needs the host's login; runner VMs have none). Reviews the PR's current head with Gemini Neon and starts
+# `agent-team-model-review.yml`, which posts the receipt as github-actions[bot] (team/SETUP.md § Walls in full, Model review, [J11]).
+# REVIEW_CMD reads the prompt on stdin and prints the review; default agy headless with GEMINI_MODEL (default "Gemini Neon").
+# No API key is used: agy runs on the host's own login.
 set -euo pipefail
-fam=${1:?family gemini|claude}; repo=${2:?owner/repo}; pr=${3:?pr number}
-case "$fam" in gemini|claude) ;; *) echo "family must be gemini or claude" >&2; exit 2 ;; esac
+repo=${1:?owner/repo}; pr=${2:?pr number}
 pj=$(gh api "repos/$repo/pulls/$pr"); head=$(jq -r .head.sha <<<"$pj")
 [ "$(jq -r .state <<<"$pj")" = open ] || { echo "PR is not open" >&2; exit 1; }
 commits=$(gh api --paginate "repos/$repo/pulls/$pr/commits" --jq '.[] | (.commit.message // "")')
-if grep -qiE 'built-by:[[:space:]]*(agy|gemini)|co-authored-by:.*gemini|^(agy|gemini)/' <<<"$(jq -r '(.body // ""), .head.ref' <<<"$pj")"$'\n'"$commits"; then built=gemini; else built=claude; fi
-[ "$fam" != "$built" ] || { echo "the PR is built by $built: a $fam review would not count; use another family or Codex" >&2; exit 1; }
-[ "$(jq -r '.user.login // ""' <<<"$pj")" != "$(gh api user --jq .login)" ] || { echo "this account opened the PR" >&2; exit 1; }
-cmd=${REVIEW_CMD:-}
-[ -n "$cmd" ] || { [ "$fam" = gemini ] && cmd="agy -p - --model \"${GEMINI_MODEL:-Gemini Neon}\" --mode plan"; }
-[ -n "$cmd" ] || { echo "set REVIEW_CMD for $fam" >&2; exit 2; }
+if grep -qiE 'built-by:[[:space:]]*(agy|gemini)|co-authored-by:.*gemini|^(agy|gemini)/' <<<"$(jq -r '(.body // ""), .head.ref' <<<"$pj")"$'\n'"$commits"; then
+  echo "the PR is built by Gemini or agy: a Gemini review would not count; Codex must review it" >&2; exit 1
+fi
+cmd=${REVIEW_CMD:-agy -p - --model \"${GEMINI_MODEL:-Gemini Neon}\" --mode plan}
 diff=$(gh api -H 'Accept: application/vnd.github.diff' "repos/$repo/pulls/$pr")
 prompt=$(printf 'Review this pull request diff blind, as an attacker of the change. Name each real defect on its own line as "P0:", "P1:", "M<n>:" or "S<n>:" (must fix = P0/P1/M, should fix = S) with file and reason. If there is none, write "No findings." and use no P0/P1/M/S codes anywhere.\n\nTitle: %s\n\n%s\n' "$(jq -r .title <<<"$pj")" "$diff")
 out=$(bash -c "$cmd" <<<"$prompt")
-body=$(printf '<!-- %s-review-receipt:v1 -->\n**Reviewer:** %s\n**Reviewed commit:** `%s`\n\n%s\n' "$fam" "${GEMINI_MODEL:-$fam}" "$head" "$out")
+out=${out:0:60000} # a dispatch input holds 65535 characters
 [ "$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)" = "$head" ] || { echo "the head moved during the review: nothing posted" >&2; exit 1; }
-gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$body" >/dev/null
-echo "posted $fam review of ${head:0:7} on #$pr"
+gh workflow run agent-team-model-review.yml --repo "$repo" -f pr="$pr" -f sha="$head" -f review="$out"
+echo "started the receipt workflow for ${head:0:7} on #$pr"

@@ -1,0 +1,38 @@
+# agent-team: posts a Gemini review receipt as github-actions[bot] (story AW, team/SETUP.md § Walls in full, Model review).
+# The host runs the review (agy needs the host's login, which no runner VM has) and starts this workflow with `bin/model-review`.
+# The comment's author is github-actions[bot] and its `**Run:**` id is this run, which agent-team-merge checks: a PR cannot make
+# that bot post a receipt, because a PR branch's workflows are not this file on the default branch run by workflow_dispatch.
+# Weakness, stated openly: whoever can dispatch (write access, the same token the Judge posts with) chooses the review text.
+# That is no easier than posting a Judge review, but it is not the independent signal Codex's bot is.
+# Install: copy to .github/workflows/ of the repo and set the repo variable GEMINI_REVIEWER to github-actions[bot].
+name: agent-team-model-review
+on:
+  workflow_dispatch:
+    inputs:
+      pr: { description: "PR number", required: true }
+      sha: { description: "Head sha that was reviewed", required: true }
+      review: { description: "Review text", required: true }
+permissions:
+  pull-requests: write
+  issues: write
+jobs:
+  receipt:
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Post the receipt on the PR head that was reviewed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+          REVIEW: ${{ inputs.review }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $PR =~ ^[0-9]+$ ]] && [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "pr must be a number and sha 40 hex"; exit 1; }
+          [ "$(gh api "repos/$REPO/pulls/$PR" --jq .state)" = open ] || { echo "the PR is not open"; exit 1; }
+          [ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" = "$SHA" ] || { echo "the head is not $SHA: review the new head"; exit 1; }
+          body=$(printf '<!-- gemini-review-receipt:v1 -->\n**Reviewer:** Gemini Neon (agy on the host)\n**Reviewed commit:** `%s`\n**Run:** %s\n\n%s\n' "$SHA" "$RUN_ID" "$REVIEW")
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null

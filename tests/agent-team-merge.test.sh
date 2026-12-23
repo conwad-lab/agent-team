@@ -226,7 +226,7 @@ asetup() {
   content repos/o/r/contents/.team/team.md "$MB" $'mode: cloud\nseats:\n  conny: { claude: max }\nmodels:\n  coder: codex'
   content repos/o/r/contents/.team/team.md "$H" $'mode: cloud\nseats:\n  conny: { claude: max }\nmodels:\n  coder: codex-cli'
 }
-arun() { : > "$A/calls"; REPO=o/r OWNER=o AGENT_ACCOUNT="${AA:-}" GEMINI_REVIEWER="${GR:-}" CLAUDE_REVIEWER="${CR:-}" PRS="${APRS-7}" HEAD_SHA="${AHS:-}" AFTER_MERGE_WORKFLOWS="" GH_TOKEN=x PATH="$T/abin:$PATH" bash "$T/auto.sh" > "$A/out" 2>&1; echo $? > "$A/rc"; }
+arun() { : > "$A/calls"; REPO=o/r OWNER=o AGENT_ACCOUNT="${AA:-}" GEMINI_REVIEWER="${GR:-}" PRS="${APRS-7}" HEAD_SHA="${AHS:-}" AFTER_MERGE_WORKFLOWS="" GH_TOKEN=x PATH="$T/abin:$PATH" bash "$T/auto.sh" > "$A/out" 2>&1; echo $? > "$A/rc"; }
 amerged() { grep -q "^api -X PUT repos/o/r/pulls/7/merge -f sha=$H -f merge_method=squash" "$A/calls"; }
 asaid() { grep -q -- "$1" "$A/calls"; }
 quiet() { ! grep -q 'issues/7/comments -f body' "$A/calls"; }
@@ -862,7 +862,7 @@ agreed_setup 'release, rules'; arun
 gsetup none '`private/**`'; content repos/o/r/contents/AGENTS.md main "$(agents2 agreed none claude)"; arun
 amerged && asaid "(rules, tightening)" && ok "agreed keeps Guard tightening" || nok "agreed Guard tightening"
 
-# v0.8.36 (story AW): a review by another model family stands in for Codex's
+# v0.8.36 (story AW): a Gemini review stands in for Codex's
 mrec() { # $1 family  $2 login  $3 extra text
   put repos/o/r/issues/7/comments "$(jq -n --arg f "$1" --arg l "$2" --arg t "${3:-Looks fine.}" '[{id:30,user:{login:$l},body:("<!-- " + $f + "-review-receipt:v1 -->\n**Reviewer:** " + $f + "\n**Reviewed commit:** `2222222`\n" + $t)}]')"
 }
@@ -871,17 +871,13 @@ amerged && asaid "Merged by agent-team-merge (agreed): head $H" && ok "a clean G
 agreed_setup; mrec gemini gem; arun
 ! amerged && grep -q "no finished Codex review" "$A/out" && ok "no GEMINI_REVIEWER variable: a Gemini receipt is nothing" || nok "gemini off"
 agreed_setup; mrec gemini mallory; GR=gem arun
-! amerged && grep -q "no finished Codex review" "$A/out" && ok "a receipt from another login does not count" || nok "gemini forged login"
+! amerged && grep -q "no finished Codex review" "$A/out" && ok "a receipt from another login does not count" || { nok "gemini forged login"; cat "$A/out"; }
 agreed_setup; mrec gemini gem 'M1 missing test'; GR=gem arun
-! amerged && asaid "a model review left a P0/P1 or M/S finding" && ok "a finding in a Gemini receipt blocks" || nok "gemini finding"
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "a finding in a Gemini receipt blocks" || nok "gemini finding"
 agreed_setup; put repos/o/r/issues/7/comments "$(jq -n '[{id:30,user:{login:"gem"},body:"<!-- gemini-review-receipt:v1 -->\n**Reviewer:** Gemini\n**Reviewed commit:** `9999999`"}]')"; GR=gem arun
 ! amerged && grep -q "no finished Codex review" "$A/out" && ok "a Gemini receipt for another commit does not count" || nok "gemini other sha"
 agreed_setup; mrec gemini gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"body\":\"Built-by: agy\",\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
-! amerged && grep -q "a gemini review does not count on a PR built by gemini" "$A/out" && ok "a PR built by agy: Gemini does not review it" || nok "gemini self review"
-agreed_setup; mrec claude cl; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"body\":\"Built-by: agy\",\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; CR=cl arun
-amerged && ok "a PR built by agy: a Claude receipt counts" || { nok "claude reviews gemini"; cat "$A/out"; }
-agreed_setup; mrec claude cl; CR=cl arun
-! amerged && grep -q "a claude review does not count on a PR built by claude" "$A/out" && ok "a Claude-built PR: a Claude receipt does not count" || nok "claude self review"
+! amerged && grep -q "the PR was built by Gemini or agy" "$A/out" && ok "a PR built by agy: Gemini does not review it" || nok "gemini self review"
 agreed_setup; mrec gemini gem; put repos/o/r/pulls/7/commits "[{\"sha\":\"$C\",\"commit\":{\"message\":\"x\\n\\nCo-Authored-By: Gemini <g@x>\"}},{\"sha\":\"$H\"}]"; GR=gem arun
 ! amerged && ok "a Gemini co-author trailer marks a Gemini build" || nok "gemini trailer"
 agreed_setup; mrec gemini gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"user\":{\"login\":\"gem\"},\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
@@ -891,7 +887,23 @@ amerged && ok "a clean Gemini review outweighs a failed Codex review" || { nok "
 agreed_setup; mrec gemini gem; files '.[1].filename="private/x"'; GR=gem arun
 ! amerged && ok "a Gemini receipt does not open Human-only paths" || nok "gemini human-only"
 
-grep -q "startsWith(github.event.comment.body, '<!-- gemini-review-receipt')" "$WF" && grep -q "startsWith(github.event.comment.body, '<!-- claude-review-receipt')" "$WF" && ok "auto: a model-review receipt wakes the job" || nok "auto: receipt wake"
+BOTL='github-actions[bot]'
+brec() { # $1 run id or empty
+  put repos/o/r/issues/7/comments "$(jq -n --arg r "${1:-}" '[{id:31,user:{login:"github-actions[bot]"},body:("<!-- gemini-review-receipt:v1 -->\n**Reviewer:** Gemini Neon\n**Reviewed commit:** `2222222`\n" + (if $r == "" then "" else "**Run:** " + $r + "\n" end) + "No findings.")}]')"
+}
+GOODRUN='{"event":"workflow_dispatch","head_branch":"main","path":".github/workflows/agent-team-model-review.yml"}'
+agreed_setup; brec 77; put repos/o/r/actions/runs/77 "$GOODRUN"; GR="$BOTL" arun
+amerged && ok "a github-actions[bot] receipt from a dispatch of the receipt workflow on main counts" || { nok "bot receipt"; cat "$A/out"; }
+agreed_setup; brec ""; GR="$BOTL" arun
+! amerged && grep -q "names no run" "$A/out" && ok "a bot receipt without a run id does not count" || nok "bot receipt no run"
+agreed_setup; brec 77; put repos/o/r/actions/runs/77 '{"event":"pull_request","head_branch":"feat","path":".github/workflows/evil.yml"}'; GR="$BOTL" arun
+! amerged && grep -q "is not a dispatch of agent-team-model-review.yml" "$A/out" && ok "a bot receipt from a PR-branch workflow does not count" || nok "bot receipt forged run"
+agreed_setup; brec 77; put repos/o/r/actions/runs/77 '{"event":"workflow_dispatch","head_branch":"feat","path":".github/workflows/agent-team-model-review.yml"}'; GR="$BOTL" arun
+! amerged && ok "a dispatch from another branch does not count" || nok "bot receipt other branch"
+agreed_setup; brec 78; GR="$BOTL" arun
+! amerged && [ "$(cat "$A/rc")" = 1 ] && ok "a run that cannot be read stops the job: unknown is not clean" || nok "bot run unreadable"
+
+grep -q "startsWith(github.event.comment.body, '<!-- gemini-review-receipt')" "$WF" && ok "auto: a Gemini receipt wakes the job" || nok "auto: receipt wake"
 
 grep -q "startsWith(github.event.comment.body, 'Judge review posted, head ')" "$WF" && ok "auto: the Judge's 'Judge review posted' comment wakes the job" || nok "auto: wake comment"
 
