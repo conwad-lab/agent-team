@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # bin/model-review <owner/repo> <pr>
-# Runs on the host (agy needs the host's login; runner VMs have none). Reviews the PR's current head with Gemini Neon and starts
-# `agent-team-model-review.yml`, which posts the receipt as github-actions[bot] (team/SETUP.md § Walls in full, Model review, [J11]).
-# REVIEW_CMD reads the prompt on stdin and prints the review; default agy headless with GEMINI_MODEL (default "Gemini Neon").
-# No API key is used: agy runs on the host's own login.
+# Runs on the host (agy needs the host's own login; runner VMs have none). Reviews the PR's current head with Gemini Neon in a clean
+# copy of that head (no git history, no remote), checks that the answer is a real verdict, starts `agent-team-model-review.yml`, which
+# posts the receipt as github-actions[bot], and wakes the merge job with `Gemini review posted, head <sha>` (team/SETUP.md § Walls in
+# full, Model review, [J12]). No API key: agy runs on the host's login. REVIEW_CMD, when set, replaces the agy call (it runs in the
+# copy, with the prompt as $1 and the PR diff in PR.diff) so the script can be tested offline.
 set -euo pipefail
 repo=${1:?owner/repo}; pr=${2:?pr number}
 pj=$(gh api "repos/$repo/pulls/$pr"); head=$(jq -r .head.sha <<<"$pj")
@@ -12,11 +13,27 @@ commits=$(gh api --paginate "repos/$repo/pulls/$pr/commits" --jq '.[] | (.commit
 if grep -qiE 'built-by:[[:space:]]*(agy|gemini)|co-authored-by:.*gemini|^(agy|gemini)/' <<<"$(jq -r '(.body // ""), .head.ref' <<<"$pj")"$'\n'"$commits"; then
   echo "the PR is built by Gemini or agy: a Gemini review would not count; Codex must review it" >&2; exit 1
 fi
-cmd=${REVIEW_CMD:-agy -p - --model \"${GEMINI_MODEL:-Gemini Neon}\" --mode plan}
-diff=$(gh api -H 'Accept: application/vnd.github.diff' "repos/$repo/pulls/$pr")
-prompt=$(printf 'Review this pull request diff blind, as an attacker of the change. Name each real defect on its own line as "P0:", "P1:", "M<n>:" or "S<n>:" (must fix = P0/P1/M, should fix = S) with file and reason. If there is none, write "No findings." and use no P0/P1/M/S codes anywhere.\n\nTitle: %s\n\n%s\n' "$(jq -r .title <<<"$pj")" "$diff")
-out=$(bash -c "$cmd" <<<"$prompt")
-out=${out:0:60000} # a dispatch input holds 65535 characters
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+mkdir "$work/copy"; gh api "repos/$repo/tarball/$head" > "$work/head.tar.gz"
+tar -xzf "$work/head.tar.gz" -C "$work/copy" --strip-components=1
+gh api -H 'Accept: application/vnd.github.diff' "repos/$repo/pulls/$pr" > "$work/copy/PR.diff"
+prompt='Review the change in PR.diff (the files it touches are in this directory) blind, as an attacker of the change. Name each real defect on its own line as "P0:", "P1:", "M<n>:" or "S<n>:" (must fix = P0/P1/M, should fix = S) with file and reason. Do not change files. Your last line must be exactly VERDICT: CLEAN when there is no defect, otherwise exactly VERDICT: FINDINGS. Write no P0/P1/M/S code when you find nothing.'
+cd "$work/copy"
+if [ -n "${REVIEW_CMD:-}" ]; then out=$(bash -c "$REVIEW_CMD" review "$prompt")
+else out=$(env -i HOME="$HOME" PATH="$PATH" agy --model "${GEMINI_MODEL:-gemini-4-neon-high}" --mode plan --sandbox --print-timeout 25m -p "$prompt"); fi
+cd /
+[ -n "$out" ] || { echo "agy gave no answer: nothing posted" >&2; exit 1; }
+[ "${#out}" -le 60000 ] || { echo "the answer is longer than a dispatch input holds: nothing posted, a cut review is no review" >&2; exit 1; }
+case "$(grep . <<<"$out" | tail -n 1)" in 'VERDICT: CLEAN'|'VERDICT: FINDINGS') ;; *) echo "the answer does not end with VERDICT: CLEAN or VERDICT: FINDINGS: nothing posted" >&2; exit 1 ;; esac
+digest=$(printf '%s' "$out" | sha256sum | cut -d' ' -f1)
 [ "$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)" = "$head" ] || { echo "the head moved during the review: nothing posted" >&2; exit 1; }
-gh workflow run agent-team-model-review.yml --repo "$repo" -f pr="$pr" -f sha="$head" -f review="$out"
-echo "started the receipt workflow for ${head:0:7} on #$pr"
+gh workflow run agent-team-model-review.yml --repo "$repo" -f pr="$pr" -f sha="$head" -f digest="$digest" -f review="$out"
+title="agent-team-model-review PR $pr $head $digest"
+for _ in $(seq 1 60); do
+  sleep 10
+  row=$(gh run list --repo "$repo" --workflow agent-team-model-review.yml --limit 20 --json displayTitle,status,conclusion --jq ".[] | select(.displayTitle == \"$title\") | [.status, .conclusion] | @tsv" | head -n 1)
+  [ "${row%%$'\t'*}" = completed ] && break
+done
+[ "$row" = $'completed\tsuccess' ] || { echo "the receipt run did not finish successfully ($row)" >&2; exit 1; }
+gh api -X POST "repos/$repo/issues/$pr/comments" -f body="Gemini review posted, head $head" >/dev/null
+echo "receipt posted for ${head:0:7} on #$pr"

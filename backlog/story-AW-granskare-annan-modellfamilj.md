@@ -16,13 +16,17 @@ Codex Plus quota is spent until 2026-12-26 22:49; every merge on agreement waits
 
 ## Rule
 - Identity: every thread and the host post as `conwad-lab`, so a receipt from that account would never count (the author is the PR's author). The receipt is posted as `github-actions[bot]` by `agent-team-model-review.yml` (workflow_dispatch on the default branch), started by `bin/model-review` on the host. agy runs on the host's own login: the runner is an isolated VM without it, and agent-team and tb-site are public and never use the runner. No API key, no secret in a PR job.
-- The merge workflow counts a receipt when the repo variable `GEMINI_REVIEWER` (admin-set) equals its author, its sha prefixes the last code commit, its `**Run:**` id is a `workflow_dispatch` run of that workflow on the default branch, its account did not open the PR, and the PR is not built by Gemini (`Built-by: agy|gemini`, a Gemini trailer, branch `agy/` or `gemini/`). Findings (P0/P1, M/S) block; a clean one outweighs a failed Codex review.
-- **Weakness, stated openly:** whoever can dispatch (write access, the same token the Judge posts with) chooses the review text, and a builder that hides a Gemini build gets a Gemini review of its own work. That is no easier than posting a Judge review today, but it is not the independent signal Codex's bot is. A PR branch cannot forge the bot (the run check fails). The weekly sample [R13] covers it.
+- A verdict, not an absence of codes: the answer must end with `VERDICT: CLEAN` (or `VERDICT: FINDINGS`), be non-empty and not cut; the script and the merge job both refuse anything else, and a P0/P1 or M/S code in any case blocks.
+- Bound to the run: the receipt carries the sha256 of its text and the run id; the merge job requires that run to be a finished, successful dispatch of the receipt workflow on the default branch, titled `agent-team-model-review PR <n> <sha> <digest>`. A comment made by a PR branch's workflow has no such run, and a genuine run's digest cannot be put under another text.
+- Bound to the head: the sha may be the last code commit or a later `.team/reviews` commit. A clean receipt replaces a failed Codex review, never one that is still running.
+- Not counted: a PR built by Gemini or agy (`Built-by: agy|gemini`, a Gemini trailer, branch `agy/` or `gemini/`) and a receipt from the PR's author.
+- The host script wakes the merge job with `Gemini review posted, head <sha>` (a bot's own comment starts no workflow) and `bin/model-review` is a Guard path.
+- **Weakness, stated openly:** whoever can dispatch (write access, the same token the Judge posts with) chooses the review text, and a builder that hides a Gemini build gets a Gemini review of its own work. That is no easier than posting a Judge review today, but it is not the independent signal Codex's bot is. The weekly sample [R13] covers it.
 
 ## Acceptance criteria
 - [x] Job `auto` step 5 accepts the receipt incl. the run check; both workflow copies identical; wake on the receipt comment.
 - [x] `agent-team-model-review.yml` (repo and `assets/root/`), `bin/model-review`, `team/SETUP.md` § Model review, `team/CLOUD.md` [J10] (c) one clause (words ≤ main), `team/WHY.md` [J11], version v0.8.36.
-- [x] Tests: clean receipt merges; variable unset, wrong login, other sha, finding, Built-by agy, trailer, reviewer opened the PR, failed Codex outweighed, Human-only path red; bot receipt with a good run, no run, a PR-branch run, another branch, an unreadable run.
+- [x] Tests (251): clean receipt; variable unset, wrong login, other sha, head above a review commit, findings in any case, free-text, empty and cut answers, Built-by agy, trailer, reviewer opened the PR, failed vs running Codex, Human-only path; bot receipts with a good run, no run, PR-branch run, other branch, failed run, forged digest, other PR, other sha, unreadable run.
 - [ ] Per repo after merge: the new workflows by a PR that merges on agreement; the admin sets `GEMINI_REVIEWER` = `github-actions[bot]` (Operatör line).
 
 ## Förslag (for the Coordinator's ORDER.md)
