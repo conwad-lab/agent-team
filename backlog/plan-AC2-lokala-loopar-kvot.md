@@ -8,10 +8,11 @@ verdict: plan
 Story: `backlog/story-AC2-lokala-loopar-kvot.md`. Repo conwad-lab/agent-team, base main 63a3147. Branch `rulebook/v0.8.39-local-loops-quota`. Built directly by the Builder thread (Rulebook story, a script the Mac mini runs).
 
 ## Approach
-- `bin/provider-local` is sourced by the loops next to `bin/provider-lib` and holds `provider_hit NAME OUTFILE`, `provider_hold NAME [MAX]`, `provider_alert`, `provider_handoff REPO ISSUE ORDERFILE` and, for the Coder, `provider_order_file CLONE ID OUT` and `provider_handoff_story REPO CLONE ID` (the order composed from the story's plan, the story's open issue found by title, posted once). Only function definitions. The injection points are `PROVIDER_ALERT_CMD`, `PROVIDER_SLEEP`, `PROVIDER_GH` and `PROVIDER_NOW`, so every test runs without a network, a real wait or a real clock.
+- `bin/provider-local` is sourced by the loops next to `bin/provider-lib` and holds `provider_hit NAME OUTFILE`, `provider_hold NAME [MAX]`, `provider_alert NAME KIND END MSG` and `provider_notify_back NAME`. An alert is a marker directory per kind and end time, made with `mkdir` (atomic), so of many loops that wake together exactly one sends; every loop round calls `provider_notify_back`, so "quota is back" is sent even when no loop was waiting at that moment. Only function definitions. The injection points are `PROVIDER_ALERT_CMD`, `PROVIDER_SLEEP`, `PROVIDER_GH` and `PROVIDER_NOW`, so every test runs without a network, a real wait or a real clock.
 - The cooldown files are the poller's (`WORK_DIR/.provider-out.codex`), so one quota is one fact for the poller and the loops.
 - `provider_parse_clock` reads a time of day on a calendar date (today's, yesterday's and tomorrow's date from noon plus or minus a day), not as 86 400-second days.
-- The loops (`bin/local/role-loop.sh`, `bin/local/gate.sh`, added from the Mac mini with the git identity and the ntfy sender read from the environment; `gate.sh` is unchanged) call `provider_hit` after a failed Codex run and `provider_hold` before starting one; the Coder's loop calls `provider_handoff` instead of waiting when Codex is cooling.
+- The loops (`bin/local/role-loop.sh`, `bin/local/gate.sh`, added from the Mac mini with the git identity and the ntfy sender read from the environment; `gate.sh` is unchanged) call `provider_hit` after a failed Codex run and `provider_hold` before starting one.
+- The Coder's hand-over of its story to the poller is not built here (judge review of the first draft, M1–M3, S1–S2: with `codex` as the only provider it builds the story twice when the quota is back). It moves to AF with its requirements in `backlog/forslag-af-overlamning-coder.md`.
 
 ## Estimate
 size: M
@@ -26,7 +27,7 @@ May touch: `bin/provider-lib`, `bin/provider-local`, `bin/local/role-loop.sh`, `
 
 ## Risks
 - The wait is a `sleep` in a shell, so a loop's own watchdog must not read it as a stall. The hold returns after at most MAX seconds when given one, so a loop can keep its heartbeat.
-- A handed-over order posted twice: the check reads the newest `codex-cli:` comment and keeps a marker per issue and order text.
+- Many loops alerting at once: the `mkdir` marker lets exactly one through (tested with six parallel loops).
 - Reading a time of day around a clock change: tested in Europe/Stockholm on both change days.
 
 ## Proof

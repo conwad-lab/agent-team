@@ -47,18 +47,16 @@ runs() { [ -f "$T/runs" ] && wc -l < "$T/runs" | tr -d ' ' || echo 0; }
 reset; touch "$T/quota"; loop coder
 check "a quota run: one run, cooling to the named time, one alert" '[ "$(runs)" = 1 ] && [ -f $PROVIDER_WORK_DIR/.provider-out.codex ] && [ "$(wc -l < $T/alarms | tr -d " ")" = 1 ] && grep -q "quota spent" $T/alarms'
 rm -f "$L/state/coder.noop"; loop coder   # a later round (the 30-minute no-change rule is not what is tested here)
-check "the next round: no second start, the Coder's story is left to the poller once" '[ "$(runs)" = 1 ] && [ "$(wc -l < $T/posts | tr -d " ")" = 1 ] && grep -q "left to the poller" $L/logs/coder.log'
+check "the next round: no second start, waits without a model" '[ "$(runs)" = 1 ] && [ -s $T/naps ] && grep -q "no start, waiting without a model" $L/logs/coder.log'
 
 # already cooling at the start: nothing starts, the shell waits (naps of at most the poll), the log is touched
 reset; echo $(( $(date +%s) + 3600 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"; loop coder
-check "cooling at the start: Codex is not started, the order is handed over, the wait is in the shell" '[ "$(runs)" = 0 ] && [ "$(wc -l < $T/posts | tr -d " ")" = 1 ] && [ -s $T/naps ] && grep -q "no start, waiting without a model" $L/logs/coder.log'
+check "cooling at the start: Codex is not started, nothing is handed to the poller, the wait is in the shell" '[ "$(runs)" = 0 ] && [ ! -f $T/posts ] && [ -s $T/naps ] && grep -q "no start, waiting without a model" $L/logs/coder.log'
 reset; echo $(( $(date +%s) + 3600 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"; loop reviewer
-check "the Reviewer while cooling: waits, no start, nothing handed over" '[ "$(runs)" = 0 ] && [ ! -f $T/posts ] && [ -s $T/naps ]'
-# a story that already has a branch is not handed over as a fresh build
-reset; echo $(( $(date +%s) + 3600 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"
-git -C "$CL" update-ref refs/remotes/origin/feat/012-add-thing "$(git -C "$CL" commit-tree -m x "$(git -C "$CL" hash-object -t tree /dev/null)")" 2>/dev/null; loop coder
-check "a story with a branch: not handed over (the Coder has work to continue)" '[ ! -f $T/posts ] && [ "$(runs)" = 0 ]'
-git -C "$CL" update-ref -d refs/remotes/origin/feat/012-add-thing
+check "the Reviewer while cooling: waits, no start" '[ "$(runs)" = 0 ] && [ ! -f $T/posts ] && [ -s $T/naps ]'
+# the cooldown ends: the loop starts Codex again and sends one "back" alert
+reset; echo $(( $(date +%s) - 5 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"; mkdir "$PROVIDER_WORK_DIR/.provider-alert.codex.out-1"; loop coder
+check "back after the cooldown: Codex is started, one 'back' alert" '[ "$(runs)" = 1 ] && [ "$(grep -c "quota is back" $T/alarms)" = 1 ]'
 
 # not cooling and no quota: the loop runs as before
 reset; loop coder

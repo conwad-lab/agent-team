@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # provider-local: sourced by the local role loops on the Mac mini (bin/local/role-loop.sh, bin/local/gate.sh) next to
 # bin/provider-lib (team/CODEX-CLI.md § Local loops). When Codex's quota is spent a loop stops calling it, waits in the
-# shell with no model running, tells the human once, and goes on by itself after the reset time. The Coder leaves its order
-# to the poller instead. Only function definitions: sourcing it changes nothing.
+# shell with no model running, tells the human once, and goes on by itself after the reset time. Only function definitions:
+# sourcing it changes nothing.
 #
 # Needs WORK_DIR (the cooldown and alert files; the same directory the poller uses for the same provider).
 # PROVIDER_ALERT_CMD: a command that takes one message as its argument (the loops' ntfy sender); unset = no alert.
@@ -12,16 +12,28 @@
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/provider-lib"
 
-provider_alert_file() { echo "$WORK_DIR/.provider-alert.$1"; }   # the last alert sent: "out <end epoch>" or "back <end epoch>"
+# The alerts are marked by a directory per kind and end time (`.provider-alert.NAME.out-END`, `...back-END`): a `mkdir` is
+# atomic, so of many loops that see the same event exactly one takes the marker and sends, and the same end time never
+# alerts twice. An alert command that fails is no error: a wait must not stop on a dead phone.
+provider_alert_mark() { echo "$WORK_DIR/.provider-alert.$1.$2-$3"; }
 
-# provider_alert NAME KIND END MESSAGE: one alert per KIND and END (not repeated while the same end time stands). The
-# alert command failing is no error: a wait must not stop on a dead phone.
+# provider_alert NAME KIND END MESSAGE: send MESSAGE if this loop is the first to see KIND at END
 provider_alert() {
-  local f last; f="$(provider_alert_file "$1")"
-  last="$(head -n 1 "$f" 2>/dev/null || true)"
-  [ "$last" != "$2 $3" ] || return 0
+  mkdir "$(provider_alert_mark "$1" "$2" "$3")" 2>/dev/null || return 0
   if [ -n "${PROVIDER_ALERT_CMD:-}" ]; then $PROVIDER_ALERT_CMD "$4" >/dev/null 2>&1 || true; fi
-  { printf '%s %s\n' "$2" "$3" > "$f.$$" && mv -f "$f.$$" "$f"; } || rm -f "$f.$$"
+  return 0
+}
+
+# provider_notify_back NAME: when NAME is no longer cooling, one "quota is back" alert for every end time that was alerted as
+# out and not yet as back, from whichever loop sees it first. Called by every loop round and at the end of provider_hold.
+provider_notify_back() {
+  local d e
+  provider_cooling "$1" && return 0
+  for d in "$WORK_DIR"/.provider-alert."$1".out-*; do
+    [ -d "$d" ] || continue
+    e="${d##*.out-}"
+    provider_alert "$1" back "$e" "$1: quota is back, $(provider_iso "$(provider_now)") (${LOOP_NAME:-local loop})"
+  done
   return 0
 }
 
@@ -50,68 +62,6 @@ provider_hold() {
     "$sl" "$left"; waited=$(( waited + left ))
     [ -z "${PROVIDER_NOW:-}" ] || PROVIDER_NOW=$(( PROVIDER_NOW + left ))   # tests with a fixed clock: time passes while it sleeps
   done
-  e="$(head -n 1 "$(provider_alert_file "$1")" 2>/dev/null | sed -n 's/^out //p')"
-  if [ -n "$e" ]; then provider_alert "$1" back "$e" "$1: quota is back, $(provider_iso "$(provider_now)") (${LOOP_NAME:-local loop})"; fi
+  provider_notify_back "$1"
   return 0
-}
-
-# provider_handoff REPO ISSUE ORDERFILE: the Coder leaves its order to the poller: the file's text as a `codex-cli: build`
-# comment (its first line must be exactly that) and the `codex-cli` label on the issue. Not twice: nothing is posted when the
-# newest `codex-cli:` comment on the issue is already a build or fix order, or when this exact order was handed over before.
-# 0 handed over or already there, 1 could not tell or post. gh is $PROVIDER_GH (default gh).
-provider_handoff() {
-  local gh="${PROVIDER_GH:-gh}" label="${CODEX_CLI_LABEL:-codex-cli}" last mark sum
-  [ -r "$3" ] || return 1
-  [ "$(head -n 1 "$3" | tr -d '\r')" = "codex-cli: build" ] || return 1
-  sum="$(cksum < "$3" | awk '{print $1 "-" $2}')"
-  mark="$WORK_DIR/.provider-handoff.$(printf '%s#%s' "$1" "$2" | tr -c 'A-Za-z0-9' '_')"
-  [ "$(head -n 1 "$mark" 2>/dev/null || true)" != "$sum" ] || return 0
-  last="$("$gh" api --paginate "repos/$1/issues/$2/comments?per_page=100" --jq '.[] | select(.body | test("^codex-cli: ")) | (.body | split("\n")[0] | gsub("\r"; ""))' 2>/dev/null | tail -n 1)" || return 1
-  case "$last" in
-    "codex-cli: build"|"codex-cli: fix") return 0 ;;
-  esac
-  "$gh" api "repos/$1/issues/$2/comments" -X POST -F "body=@$3" >/dev/null 2>&1 || return 1
-  "$gh" api "repos/$1/issues/$2/labels" -X POST -f "labels[]=$label" >/dev/null 2>&1 || return 1
-  { printf '%s\n' "$sum" > "$mark.$$" && mv -f "$mark.$$" "$mark"; } || rm -f "$mark.$$"
-  return 0
-}
-
-# provider_order_file CLONE ID OUTFILE: the Coder's order for story ID, composed from the plan on the clone's checkout the way
-# the Coordinator posts it (team/templates/codex.md § CLI work order): the header lines, the plan's `## Work order` unchanged,
-# the two closing lines. 0 when written; 1 when the story has no plan or the plan has no Work order (nothing is guessed).
-provider_order_file() {
-  local plan slug story title model wo tbc
-  plan="$(ls "$1"/.team/plans/"$2"-*.md 2>/dev/null | head -n 1)"; [ -n "$plan" ] || return 1
-  slug="$(basename "$plan" .md)"
-  wo="$(awk '/^## /{f=($0 ~ /^## Work order/); next} f' "$plan" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' | sed '1{/^[[:space:]]*$/d;}')"
-  [ -n "$(printf '%s' "$wo" | tr -d '[:space:]')" ] || return 1
-  story="$(ls "$1"/.team/backlog/"$2"-*.md "$1"/.team/backlog/_"$2"-*.md 2>/dev/null | head -n 1)"
-  title="$(sed -n 's/^title:[[:space:]]*//p' "${story:-/dev/null}" 2>/dev/null | head -n 1 | sed -e 's/^"//' -e 's/"$//')"
-  [ -n "$title" ] || return 1
-  model="$(sed -n 's/^codex-model:[[:space:]]*\([a-z][a-z0-9-]*\).*/\1/p' "$plan" | head -n 1)"
-  tbc="$(sed -n 's/^- \*\*Test before commit:\*\*[[:space:]]*//p' "$1/AGENTS.md" 2>/dev/null | head -n 1)"
-  {
-    echo "codex-cli: build"
-    echo "Branch: feat/$slug"
-    echo "Plan: .team/plans/$slug.md"
-    echo "PR title: $2: $title"
-    [ -z "$model" ] || echo "Model: $model"
-    echo
-    printf '%s\n\n' "$wo"
-    echo "Test before commit: ${tbc:-the command in AGENTS.md}; it and the Proof command must be green. The dependencies are installed and you run offline: run the tests that work offline and fix red before you finish, and say which you ran; never npm ci, npm install or anything that fetches. The poller runs both after you finish, with network, and they decide; a test that needs the network is no Hinder item."
-    echo 'Answer with: one line per acceptance criterion (`- [x] <criterion>: <how shown>`), then as the very last line `Hinder: inga` or `Hinder: <short list>`.'
-  } > "$3"
-}
-
-# provider_handoff_story REPO CLONE ID: the Coder's hand-over for one story: compose the order, find the story's open issue
-# (titled "ID: ...") and leave the order there once. 0 handed over or already there, 1 nothing to hand over (no plan, no issue)
-# or GitHub unreachable. gh is $PROVIDER_GH.
-provider_handoff_story() {
-  local gh="${PROVIDER_GH:-gh}" f issue
-  f="$(mktemp "${TMPDIR:-/tmp}/provider-order.XXXXXX")" || return 1
-  provider_order_file "$2" "$3" "$f" || { rm -f "$f"; return 1; }
-  issue="$("$gh" api -X GET search/issues -f q="repo:$1 is:issue is:open in:title \"$3:\"" --jq ".items[] | select(.title | startswith(\"$3: \")) | .number" 2>/dev/null | head -n 1)" || issue=""
-  [[ "$issue" =~ ^[0-9]+$ ]] || { rm -f "$f"; return 1; }
-  provider_handoff "$1" "$issue" "$f"; local rc=$?
-  rm -f "$f"; return "$rc"
 }
