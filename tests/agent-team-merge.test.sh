@@ -20,7 +20,10 @@ cat > "$T/bin/gh" <<'G'
 echo "$*" >> "$FAKE/calls"
 case "$*" in
   "api repos/o/r/pulls/7") cat "$FAKE/pr.json" ;;
-  "api repos/o/r/contents/.team?ref=main") [ -f "$FAKE/team-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; [ -f "$FAKE/has-team" ] && echo '[]' || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
+  "api repos/o/r/compare/"*"..."*" --jq .status") [ -f "$FAKE/rel" ] && cat "$FAKE/rel" || echo ahead ;;
+  "api repos/o/r/git/trees/"*) f="$FAKE/tree-${2##*/trees/}"; f="${f%%:*}"; if [ -f "$f" ]; then cat "$f"; else echo '{"truncated":false,"tree":[{"path":"a.json","mode":"100644"},{"path":"007-x.md","mode":"100644"},{"path":"b.json","mode":"100644"}]}'; fi ;;
+  "api --paginate repos/o/r/compare/main..."*" --jq"*) f="$FAKE/own-${3##*...}"; [ -f "$f" ] && jq -r "${*: -1}" "$f" || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;;
+  "api repos/o/r/contents/.team?ref=main") [ -f "$FAKE/team-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; [ -f "$FAKE/has-team" ] && echo '[]' || { printf '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api --paginate repos/o/r/pulls/7/files --jq"*) printf '%s\n' .team/reviews/007-x.md .team/reviews/007-x.response.md src/a.js ;;
   "api repos/o/r/contents/.team/reviews/007-x.md?ref="*) [ -f "$FAKE/review-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; base64 < "$FAKE/review.md" ;;
   "api repos/o/r/contents/.team/reviews/007-x.response.md?ref="*) printf 'verdict: approve\n' | base64 ;;
@@ -177,7 +180,8 @@ if [ "$method" != GET ]; then
   echo '{}'; exit 0
 fi
 f="$A/${path//\//\~}"
-[ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+[ -f "$f.err" ] && { printf '{"message":"error"}'; cat "$f.err" >&2; exit 1; }
+[ -f "$f" ] || { printf '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 if [ -n "$jqx" ]; then jq -r "$jqx" "$f"; else cat "$f"; fi
 G
 chmod +x "$T/abin/gh"
@@ -226,7 +230,7 @@ asetup() {
   content repos/o/r/contents/.team/team.md "$MB" $'mode: cloud\nseats:\n  conny: { claude: max }\nmodels:\n  coder: codex'
   content repos/o/r/contents/.team/team.md "$H" $'mode: cloud\nseats:\n  conny: { claude: max }\nmodels:\n  coder: codex-cli'
 }
-arun() { : > "$A/calls"; REPO=o/r OWNER=o AGENT_ACCOUNT="${AA:-}" PRS="${APRS-7}" HEAD_SHA="${AHS:-}" AFTER_MERGE_WORKFLOWS="" GH_TOKEN=x PATH="$T/abin:$PATH" bash "$T/auto.sh" > "$A/out" 2>&1; echo $? > "$A/rc"; }
+arun() { : > "$A/calls"; REPO=o/r OWNER=o AGENT_ACCOUNT="${AA:-}" GEMINI_REVIEWER="${GR:-}" PRS="${APRS-7}" HEAD_SHA="${AHS:-}" AFTER_MERGE_WORKFLOWS="" GH_TOKEN=x PATH="$T/abin:$PATH" bash "$T/auto.sh" > "$A/out" 2>&1; echo $? > "$A/rc"; }
 amerged() { grep -q "^api -X PUT repos/o/r/pulls/7/merge -f sha=$H -f merge_method=squash" "$A/calls"; }
 asaid() { grep -q -- "$1" "$A/calls"; }
 quiet() { ! grep -q 'issues/7/comments -f body' "$A/calls"; }
@@ -841,6 +845,19 @@ content repos/o/r/contents/AGENTS.md main "$(agents2 'rules, agreed' none claude
 agreed_merge "Human approval in CLOUD.md"
 agreed_setup; files '.[1].filename="private/x"'; agreed_refusal "private/x is on Human-only paths" card
 agreed_setup; files '.[1] += {status:"renamed",previous_filename:"private/y"}'; agreed_refusal "private/y is on Human-only paths" card
+# v0.8.38: GitHub answers a directory with a JSON array, so `has .team` must not index it with `.sha` (dignify-your-craft, main 9fe88c2: "could not tell whether .team exists at main")
+agreed_setup; put "repos/o/r/contents/.team?ref=main" '[{"type":"file","name":"team.md","sha":"abc"}]'; agreed_merge "where .team is a directory (an array answer)"
+# a missing .team answers 404 (body on stdout without a line end, error line on stderr): absent, the review check is skipped
+agreed_setup; rm "$A/repos~o~r~contents~.team?ref=main"; content repos/o/r/contents/.team/reviews/030-bump.md "$H" $'---\nverdict: request-changes\n---\n'; arun
+amerged && ok "agreed: a missing .team (404) is absent, not an unknown error" || { nok "agreed: missing .team"; cat "$A/out"; }
+# the directory counts as present: with no approving review file the run waits instead of skipping the check
+agreed_setup; put "repos/o/r/contents/.team?ref=main" '[{"type":"file","name":"team.md","sha":"abc"}]'; content repos/o/r/contents/.team/reviews/030-bump.md "$H" $'---\nverdict: request-changes\n---\n'; arun
+! amerged && grep -q "no review file with" "$A/out" && ok "agreed: .team as a directory still needs the approving review file" || { nok "agreed: .team directory without review file"; cat "$A/out"; }
+# only gh's own "Not Found (HTTP 404)" means absent: a bad ref, or an answer that is neither object nor array, stops the run
+agreed_setup; printf 'gh: No commit found for the ref main (HTTP 404)\n' > "$A/repos~o~r~contents~.team?ref=main.err"; arun
+! amerged && grep -q "could not tell whether .team exists at main" "$A/out" && ok "agreed: a bad ref (404 with another message) stops the run" || { nok "agreed: bad ref"; cat "$A/out"; }
+agreed_setup; put "repos/o/r/contents/.team?ref=main" '"nonsense"'; arun
+! amerged && grep -q "could not tell whether .team exists at main" "$A/out" && ok "agreed: an answer that is neither object nor array stops the run" || { nok "agreed: odd answer"; cat "$A/out"; }
 agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed unreadable claude)"; agreed_refusal "the Human-only paths line" card
 agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed '`private/**` unreadable' claude)"; agreed_refusal "the Human-only paths line" card
 agreed_setup; files '.[1] += {status:"renamed",previous_filename:".claude/skills/agent-team"}'; arun
@@ -862,9 +879,193 @@ agreed_setup 'release, rules'; arun
 gsetup none '`private/**`'; content repos/o/r/contents/AGENTS.md main "$(agents2 agreed none claude)"; arun
 amerged && asaid "(rules, tightening)" && ok "agreed keeps Guard tightening" || nok "agreed Guard tightening"
 
+# v0.8.36 (story AW): a Gemini review stands in for Codex's
+# mrec <login> [text] [sha]: a receipt comment by <login>; the default text is a clean verdict
+CLEANTXT=$'No findings.\nVERDICT: CLEAN'
+mrec() {
+  put repos/o/r/issues/7/comments "$(jq -n --arg l "$1" --arg t "${2-$CLEANTXT}" --arg s "${3:-2222222}" '[{id:30,user:{login:$l},body:("<!-- gemini-review-receipt:v1 -->\n**Reviewer:** Gemini\n**Reviewed commit:** `" + $s + "`\n\n" + $t + "\n")}]')"
+}
+nocodex() { grep -q "no finished Codex review" "$A/out"; }
+agreed_setup; mrec gem; GR=gem arun
+amerged && asaid "Merged by agent-team-merge (agreed): head $H" && ok "a clean Gemini receipt counts as Codex's" || { nok "gemini stands in"; cat "$A/out"; }
+agreed_setup; mrec gem; arun
+! amerged && nocodex && ok "no GEMINI_REVIEWER variable: a Gemini receipt is nothing" || nok "gemini off"
+agreed_setup; mrec mallory; GR=gem arun
+! amerged && nocodex && ok "a receipt from another login does not count (and no receipt is never clean)" || nok "gemini forged login"
+agreed_setup; mrec gem $'M1 missing test\nVERDICT: FINDINGS'; GR=gem arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "a finding in a Gemini receipt blocks" || nok "gemini finding"
+agreed_setup; mrec gem $'p1: lower case\nVERDICT: CLEAN'; GR=gem arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "a finding code in any case blocks, whatever the verdict says" || nok "gemini lower case code"
+# point 1: a non-answer is no verdict
+agreed_setup; mrec gem 'How can I help you today?'; GR=gem arun
+! amerged && nocodex && grep -q "no final VERDICT line" "$A/out" && ok "a free-text answer is no clean receipt" || nok "gemini non-answer"
+agreed_setup; mrec gem ''; GR=gem arun
+! amerged && nocodex && ok "an empty answer is no clean receipt" || nok "gemini empty"
+agreed_setup; mrec gem $'VERDICT: CLEAN\nand then it was cut off'; GR=gem arun
+! amerged && nocodex && ok "a verdict that is not the last line is no verdict (a cut answer)" || nok "gemini cut"
+agreed_setup; mrec gem $'No findings.\nverdict: clean'; GR=gem arun
+! amerged && nocodex && ok "the verdict line is exact" || nok "gemini verdict case"
+agreed_setup; mrec gem "$CLEANTXT" 9999999; GR=gem arun
+! amerged && nocodex && ok "a Gemini receipt for another commit does not count" || nok "gemini other sha"
+# point 4: the head sits on a review-file commit above the last code commit
+agreed_setup; mrec gem "$CLEANTXT" "$H"; GR=gem arun
+amerged && ok "a receipt for the head above a .team/reviews commit counts" || { nok "gemini head sha"; cat "$A/out"; }
+# built by Gemini
+agreed_setup; mrec gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"body\":\"Built-by: agy\",\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
+! amerged && grep -q "the PR was built by Gemini or agy" "$A/out" && ok "a PR built by agy: Gemini does not review it" || nok "gemini self review"
+agreed_setup; mrec gem; put repos/o/r/pulls/7/commits "[{\"sha\":\"$C\",\"commit\":{\"message\":\"x\\n\\nCo-Authored-By: Gemini <g@x>\"}},{\"sha\":\"$H\"}]"; GR=gem arun
+! amerged && ok "a Gemini co-author trailer marks a Gemini build" || nok "gemini trailer"
+agreed_setup; mrec gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"user\":{\"login\":\"gem\"},\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
+! amerged && ok "the reviewer account may not open the PR it reviews" || nok "reviewer is author"
+# point 3: a clean receipt outweighs a failed Codex review, never a running one
+codexsum() { jq -n --arg b "$BOT" --arg c "$C" --arg st "$1" '[{id:11,user:{login:$b},body:("<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 &#123;\"code_review\":&#123;\"commit_sha\":\"" + $c + "\",\"has_any_findings\":null,\"has_unresolved_findings\":null,\"status\":\"" + $st + "\"&#125;&#125; -->")},{id:30,user:{login:"gem"},body:"<!-- gemini-review-receipt:v1 -->\n**Reviewed commit:** `2222222`\n\nNo findings.\nVERDICT: CLEAN\n"}]' > "$A/repos~o~r~issues~7~comments"; }
+agreed_setup; codexsum failed; GR=gem arun
+amerged && ok "a clean Gemini review outweighs a failed Codex review" || { nok "gemini over failed codex"; cat "$A/out"; }
+agreed_setup; codexsum running; GR=gem arun
+! amerged && grep -q "is still running" "$A/out" && ok "a clean Gemini review does not cut short a Codex review still running" || nok "gemini over running codex"
+agreed_setup; mrec gem; files '.[1].filename="private/x"'; GR=gem arun
+! amerged && ok "a Gemini receipt does not open Human-only paths" || nok "gemini human-only"
+# point 2: github-actions[bot] receipts are bound to a run of the receipt workflow
+BOTL='github-actions[bot]'
+brec() { # $1 run id  $2 text  $3 sha  $4 digest override
+  local d; d=$(printf '%s' "$2" | sha256sum | cut -d' ' -f1); d=${4:-$d}
+  put repos/o/r/issues/7/comments "$(jq -n --arg r "$1" --arg d "$d" --arg t "$2" --arg s "$3" '[{id:31,user:{login:"github-actions[bot]"},body:("<!-- gemini-review-receipt:v1 -->\n**Reviewer:** Gemini Neon\n**Reviewed commit:** `" + $s + "`\n" + (if $r == "" then "" else "**Run:** " + $r + "\n" end) + "**Digest:** " + $d + "\n\n" + $t + "\n")}]')"
+}
+rrun() { # $1 run id  $2 text  [$3 event  $4 branch  $5 conclusion  $6 title override  $7 actor  $8 triggering actor]
+  local d; d=$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)
+  put repos/o/r/actions/runs/$1 "$(jq -n --arg e "${3:-workflow_dispatch}" --arg b "${4:-main}" --arg c "${5:-success}" --arg t "${6:-agent-team-model-review PR 7 $C $d}" --arg a "${7:-o}" --arg g "${8:-${7:-o}}" '{event:$e,head_branch:$b,path:".github/workflows/agent-team-model-review.yml",status:"completed",conclusion:$c,display_title:$t,actor:{login:$a},triggering_actor:{login:$g}}')"
+}
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT"; GR="$BOTL" arun
+amerged && ok "a bot receipt bound to a successful dispatch of the receipt workflow counts" || { nok "bot receipt"; cat "$A/out"; }
+agreed_setup; brec "" "$CLEANTXT" $C; GR="$BOTL" arun
+! amerged && grep -q "names no run or digest" "$A/out" && ok "a bot receipt without a run id does not count" || nok "bot receipt no run"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" pull_request feat; GR="$BOTL" arun
+! amerged && grep -q "not a finished dispatch" "$A/out" && ok "a bot receipt citing a PR-branch run does not count" || nok "bot receipt pr run"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch feat; GR="$BOTL" arun
+! amerged && ok "a dispatch from another branch does not count" || nok "bot receipt other branch"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main failure; GR="$BOTL" arun
+! amerged && ok "a failed run does not count" || nok "bot receipt failed run"
+# a forged clean text citing the run of a genuine review of another text, another PR or another sha
+GENUINE=$'M1 real defect\nVERDICT: FINDINGS'
+agreed_setup; brec 77 "$CLEANTXT" $C "$(printf '%s' "$GENUINE" | sha256sum | cut -d' ' -f1)"; rrun 77 "$GENUINE"; GR="$BOTL" arun
+! amerged && grep -q "digest is not its text" "$A/out" && ok "forged: a clean text under a genuine review's digest does not count" || nok "forged digest"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "agent-team-model-review PR 8 $C $(printf '%s' "$CLEANTXT" | sha256sum | cut -d' ' -f1)"; GR="$BOTL" arun
+! amerged && ok "forged: a run for another PR does not count" || nok "forged other pr"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "agent-team-model-review PR 7 $H $(printf '%s' "$CLEANTXT" | sha256sum | cut -d' ' -f1)"; GR="$BOTL" arun
+! amerged && ok "forged: a run for another sha does not count" || nok "forged other sha"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$GENUINE"; GR="$BOTL" arun
+! amerged && ok "forged: a run whose title carries another digest does not count" || nok "forged run digest"
+# E: a run that is gone is no evidence, and no error: an old comment must not stop the job for good
+agreed_setup; brec 78 "$CLEANTXT" $C; GR="$BOTL" arun
+! amerged && [ "$(cat "$A/rc")" = 0 ] && grep -q "is gone" "$A/out" && ok "a deleted or expired run (404) rejects the receipt without failing the job" || nok "bot run unreadable"
+agreed_setup; brec 78 "$CLEANTXT" $C; GR="$BOTL" arun
+! amerged && nocodex && ok "a receipt whose run is gone leaves the job waiting for a finished review" || nok "bot run gone waits"
+# C: who started the run
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" "github-actions[bot]"; GR="$BOTL" arun
+! amerged && grep -q "was started by github-actions\[bot\]" "$A/out" && ok "C: a run dispatched by a bot (a PR workflow with actions: write) does not count" || nok "bot actor"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" mallory mallory; GR="$BOTL" arun
+! amerged && grep -q "was started by mallory" "$A/out" && ok "C: a run started by another account does not count" || nok "other actor"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" o github-actions[bot]; GR="$BOTL" arun
+! amerged && ok "C: the triggering actor must be the owner too" || nok "triggering actor"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" agent agent; AA=agent GR="$BOTL" arun
+amerged && ok "C: AGENT_ACCOUNT may have started the run" || { nok "agent account actor"; cat "$A/out"; }
+# 1: a 404 on the run is no evidence; any other error stops the job; a finding counts before the run is read
+agreed_setup; brec 77 "$CLEANTXT" $C; echo "gh: Bad Gateway (HTTP 502)" > "$A/repos~o~r~actions~runs~77.err"; GR="$BOTL" arun
+! amerged && [ "$(cat "$A/rc")" = 1 ] && grep -q "could not read run 77" "$A/out" && ok "a 502 on the run stops the job: unknown is not clean" || nok "run 502"
+agreed_setup; brec 77 "$GENUINE" $C; echo "gh: Bad Gateway (HTTP 502)" > "$A/repos~o~r~actions~runs~77.err"; GR="$BOTL" arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "a receipt with findings blocks even when its run cannot be read" || nok "finding before run"
+agreed_setup; brec 77 "$GENUINE" $C; GR="$BOTL" arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "a receipt with findings blocks even when its run does not exist" || nok "finding no run"
+# 3: Built-by with a suffix, on a whole line
+for mark in 'Built-by: gemini-4-neon' 'built-by: agy (Gemini Neon)'; do
+  agreed_setup; mrec gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"body\":\"$mark\",\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
+  ! amerged && grep -q "the PR was built by Gemini or agy" "$A/out" && ok "3: '$mark' marks a Gemini build" || nok "built-by suffix $mark"
+done
+# D: carriage returns in the comment
+agreed_setup; put repos/o/r/issues/7/comments "$(jq -n --arg b $'<!-- gemini-review-receipt:v1 -->\r\n**Reviewed commit:** `2222222`\r\n\r\nM1 real defect\r\nVERDICT: CLEAN\r\n' '[{id:30,user:{login:"gem"},body:$b}]')"; GR=gem arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "D: a CRLF receipt is read in full: its finding blocks" || nok "crlf finding"
+agreed_setup; put repos/o/r/issues/7/comments "$(jq -n --arg b $'<!-- gemini-review-receipt:v1 -->\r\n**Reviewed commit:** `2222222`\r\n\r\nNo findings.\r\nVERDICT: CLEAN\r\n' '[{id:30,user:{login:"gem"},body:$b}]')"; GR=gem arun
+amerged && ok "D: a clean CRLF receipt counts" || { nok "crlf clean"; cat "$A/out"; }
+# G: a PR that quotes the rule is not a Gemini build
+agreed_setup; mrec gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"body\":\"The rule says \`Built-by: agy\` marks a Gemini build\",\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
+amerged && ok "G: a PR that quotes the Built-by rule is not a Gemini build" || { nok "quoted built-by"; cat "$A/out"; }
+
+grep -q "startsWith(github.event.comment.body, 'Gemini review posted, head ')" "$WF" && ok "auto: the host's 'Gemini review posted' comment wakes the job" || nok "auto: gemini wake"
+
 grep -q "startsWith(github.event.comment.body, 'Judge review posted, head ')" "$WF" && ok "auto: the Judge's 'Judge review posted' comment wakes the job" || nok "auto: wake comment"
 
 grep -q "workflows: \[" "$WF" && grep -q 'pull_request_target' "$WF" && grep -q "github.event.action == 'created' && github.event.issue.pull_request" "$WF" && grep -q "user.login == 'chatgpt-codex-connector\[bot\]'" "$WF" && ok "auto: triggers on the PR, Codex's comments and finished CI" || nok "auto: triggers"
+
+# v0.8.37: the human's yes on a card outlives a later head that only brings in newer main, and the workflow checks it
+H=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+CARD="Approved by Conny on a decision card, 2026-12-24, head $S"
+FA='{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":"@@ -0,0 +1 @@\n+y"}]}'
+own() { printf '%s' "$2" > "$FAKE/own-$1"; }
+stale() { setup "feat: x" false $H; : > "$FAKE/comments"; own $S "$FA"; own $H "$FA"; }
+mergedh() { grep -q "^api -X PUT repos/o/r/pulls/7/merge -f sha=$H -f merge_method=squash" "$FAKE/calls"; }
+
+stale; run "$CARD
+agent-team-merge: $S"
+mergedh && grep -q "commit_message=Merged by agent-team-merge: head $H, card's yes on $S" "$FAKE/calls" && said "the card's yes named $S" && [ "$(cat "$FAKE/rc")" = 0 ] && ok "card yes, newer head, own diff the same: merges the head, says which sha the yes named" || nok "stale card yes merges"
+
+stale; run "agent-team-merge: $S"
+! mergedh && ! merged && said "not the pinned $S" && ok "newer head without a card line: still refused" || nok "newer head without a card"
+
+stale; run "Approved by Conny on a decision card, 2026-12-24, head 1111111
+agent-team-merge: $S"
+! mergedh && said "not the pinned $S" && ok "card line for another head: refused" || nok "card for another head"
+
+stale; echo diverged > "$FAKE/rel"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "diverged of it" && ok "head that does not contain the pinned one: refused" || nok "diverged head"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b2","patch":"@@ -0,0 +1 @@\n+z"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":"@@ -0,0 +1 @@\n+y"}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "a PR file changed after the yes: refused" || nok "changed file"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"},{"filename":"data/b.json","status":"added","sha":"b3","patch":"@@ -0,0 +1 @@\n+q"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":"@@ -0,0 +1 @@\n+y"}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "a file added after the yes: refused" || nok "added file"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "a file dropped after the yes: refused" || nok "dropped file"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":""}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "no patch" && ok "a file with no patch on GitHub: refused, never assumed unchanged" || nok "no patch"
+
+stale; rm "$FAKE/own-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff at the head" && [ "$(cat "$FAKE/rc")" = 1 ] && ok "own diff unreadable at the head: refused" || nok "unreadable head diff"
+
+stale; rm "$FAKE/own-$S"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff at the pinned" && ok "own diff unreadable at the pinned sha: refused" || nok "unreadable pinned diff"
+
+stale; printf '{"state":"open","draft":false,"title":"feat: x","head":{"sha":"%s","ref":"feat","repo":{"full_name":"x/r"}},"base":{"ref":"main"}}' $H > "$FAKE/pr.json"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "another repo" && ok "head from another repo: refused" || nok "fork head"
+
+stale; printf -- '---\nverdict: request-changes\n---\n' > "$FAKE/review.md"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "no review file" && ok "newer head, review file not approving: still refused" || nok "newer head without approving review"
+
+stale; echo '{"truncated":false,"tree":[{"path":"a.json","mode":"100755"},{"path":"007-x.md","mode":"100644"}]}' > "$FAKE/tree-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "only the Git mode of a file changed (100644 to 100755): refused" || nok "mode change"
+
+stale; echo '{"truncated":true,"tree":[]}' > "$FAKE/tree-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff at the head" && ok "truncated tree: refused" || nok "truncated tree"
+
+stale; big=$(jq -n '{files: [range(0;300) | {filename: "data/f\(.).json", status: "added", sha: "b", patch: "@@ -0,0 +1 @@\n+x"}]}'); own $S "$big"; own $H "$big"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff" && ok "300 files (compare's cap, more may be hidden): refused" || nok "300 files"
+
+setup "feat: x" false $S; : > "$FAKE/comments"; run "$CARD
+agent-team-merge: $S"
+merged && ! said "the card's yes named" && ok "unchanged head with a card line: merges as before, no moved-head note" || nok "unchanged head with card"
 
 grep -q 'github.event.comment.body }}' "$WF" && ! grep -qE 'run:.*\$\{\{' "$WF" && ok "comment body reaches the script only through env" || nok "body through env"
 grep -q 'actions/checkout' "$WF" && nok "checks out no code" || ok "checks out no code"

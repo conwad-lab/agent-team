@@ -2,6 +2,7 @@
 # Job merge: the Judge never runs a merge itself. It posts its verdict comment ending with the line
 #   agent-team-merge: <40-hex head sha>
 # and this workflow merges exactly that head (squash), or answers why it did not.
+# Job merge (v0.8.37): a card's yes survives a later head that only brings in newer main, checked below, never asserted.
 # Job auto (v0.8.15, v0.8.19): where AGENTS.md Team settings say `- **Auto-merge:** release`, a PR that only
 # moves the agent-team submodule forward (a release bump) merges by itself once the Judge's approving review
 # file is posted on the head, Codex reviewed the last code commit without a P0/P1 or M/S finding and
@@ -68,13 +69,53 @@ jobs:
           base=$(jq -r .base.ref <<<"$pr")
           [ "$state" = open ] || refuse "the PR is $state"
           [ "$draft" = false ] || refuse "the PR is a draft"
-          [ "$head" = "$sha" ] || refuse "the head is $head, not the pinned $sha; a new head needs a new verdict"
+          # the human's yes on a decision card (CLOUD.md § Human approval 4): the whole line, with a YYYY-MM-DD date and this head
+          # (40 hex, or a prefix of at least 7): an approval of another head, a quoted old one or the format with placeholders opens nothing.
+          carded=0
+          for h in $(printf '%s\n' "$BODY" | tr -d '\r' | sed -nE 's/^Approved by [^<>`]+ on a decision card, [0-9]{4}-[0-9]{2}-[0-9]{2}, head ([0-9a-f]{7,40})[[:space:]]*$/\1/p'); do
+            case "$sha" in "$h"*) carded=1 ;; esac
+          done
+          pinned=$sha; moved=""
+          if [ "$head" != "$sha" ]; then
+            # v0.8.37 (CLOUD.md [H6]): the human's yes outlives newer main. Only a card's yes, only a head that contains the pinned one
+            # (same repo), and only when the PR's own diff against its base is the same at both: same files, statuses, blobs, patches and Git modes.
+            # Anything else is a new head and needs a new verdict.
+            [ "$carded" -gt 0 ] || refuse "the head is $head, not the pinned $sha; a new head needs a new verdict"
+            [ "$head_repo" = "$REPO" ] || refuse "the head is $head, not the pinned $sha, and the PR comes from another repo"
+            rel=$(gh api "repos/$REPO/compare/$sha...$head" --jq .status 2>&1) || refuse "could not compare the pinned $sha with the head $head: $(tr '\n' ' ' <<<"$rel" | cut -c1-200)"
+            [ "$rel" = ahead ] || refuse "the head is $head, not the pinned $sha, and it is $rel of it, not a later head of the same branch"
+            own() { # the PR's own changes at $1 against $base, one line per file: name, status, previous name, blob, patch, Git mode.
+              # Fails when GitHub shows no patch, when compare may not list every file (it lists at most 300 and pages give no more),
+              # or when a mode cannot be read: a mode change alone (100644 to 100755) leaves blob and patch as they were
+              local r=$1 o rows="" fn st pv bs pb md dir tref tj
+              o=$(gh api --paginate "repos/$REPO/compare/$base...$r" --jq '(.files // [])[] | [.filename, .status, (.previous_filename // "-"), (.sha // "-"), (((.patch // "") | @base64) | if . == "" then "-" else . end)] | @tsv') || return 1
+              [ -n "$o" ] && [ "$(grep -c . <<<"$o")" -lt 300 ] || return 1
+              while IFS=$'\t' read -r fn st pv bs pb; do
+                [ "$pb" != - ] || return 1
+                md=none
+                if [ "$st" != removed ]; then
+                  dir=$(dirname "$fn"); tref=$r
+                  [ "$dir" = . ] || tref="$r:$(jq -rn --arg p "$dir" '$p | split("/") | map(@uri) | join("/")')"
+                  tj=$(gh api "repos/$REPO/git/trees/$tref") || return 1
+                  [ "$(jq -r '.truncated // false' <<<"$tj")" = false ] || return 1
+                  md=$(jq -r --arg n "${fn##*/}" '[.tree[] | select(.path == $n) | .mode] | first // empty' <<<"$tj")
+                  [ -n "$md" ] || return 1
+                fi
+                rows+="$fn"$'\t'"$st"$'\t'"$pv"$'\t'"$bs"$'\t'"$pb"$'\t'"$md"$'\n'
+              done <<<"$o"
+              printf '%s' "$rows" | LC_ALL=C sort -u
+            }
+            od=$(own "$sha") || refuse "could not read the PR's own diff at the pinned $sha, or it has a file GitHub shows no patch for: a new head needs a new verdict"
+            nd=$(own "$head") || refuse "could not read the PR's own diff at the head $head, or it has a file GitHub shows no patch for: a new head needs a new verdict"
+            [ "$od" = "$nd" ] || refuse "the head is $head, not the pinned $sha, and the PR's own diff differs between them: a new head needs a new verdict"
+            moved=1; sha=$head
+          fi
           case "$title" in
             board:*) ;;
             *)
               has_team=""
-              if team_out=$(gh api "repos/$REPO/contents/.team?ref=$base" 2>&1); then has_team=1
-              elif ! grep -q 'HTTP 404' <<<"$team_out"; then refuse "could not tell whether the repo has .team/: $(tr '\n' ' ' <<<"$team_out" | cut -c1-200)"
+              if team_out=$(gh api "repos/$REPO/contents/.team?ref=$base" 2>&1 >/dev/null); then has_team=1
+              elif ! grep -qxF 'gh: Not Found (HTTP 404)' <<<"$team_out"; then refuse "could not tell whether the repo has .team/: $(tr '\n' ' ' <<<"$team_out" | cut -c1-200)"
               fi
               if [ -n "$has_team" ]; then
                 files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | select(.status != "removed") | .filename') || refuse "could not list the PR's files"
@@ -86,14 +127,8 @@ jobs:
                 done
                 [ -n "$ok" ] || refuse "no review file in .team/reviews/ with 'verdict: approve' at $sha"
               fi
-              # the human's yes on a decision card (CLOUD.md § Human approval 4) stands in for the Codex review:
+              # the human's yes on a decision card (CLOUD.md § Human approval 4), read above, stands in for the Codex review:
               # the card exists because Codex could not finish one. The review file above is still required.
-              # The whole line, with a YYYY-MM-DD date and this head (40 hex, or a prefix of at least 7): an approval
-              # of another head, a quoted old one or the format with placeholders opens nothing.
-              carded=0
-              for h in $(printf '%s\n' "$BODY" | tr -d '\r' | sed -nE 's/^Approved by [^<>`]+ on a decision card, [0-9]{4}-[0-9]{2}-[0-9]{2}, head ([0-9a-f]{7,40})[[:space:]]*$/\1/p'); do
-                case "$sha" in "$h"*) carded=1 ;; esac
-              done
               bot='chatgpt-codex-connector[bot]'
               # a Codex comment counts only when it opens with the review receipt marker a finished review leaves:
               # a usage-limit reply, the status summary and a setup notice are no review (agent-team #24, #25, #27)
@@ -109,7 +144,9 @@ jobs:
               [ "${codex:-0}" -gt 0 ] || [ "${carded:-0}" -gt 0 ] || refuse "no Codex comment, review or 👍 on the PR (a usage-limit reply, the status summary or a setup notice is not a review) and no 'Approved by <human> on a decision card' line"
               ;;
           esac
-          if ! out=$(gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f sha="$sha" -f merge_method=squash 2>&1); then
+          # a later head under a card's yes merges with fixed text: commit messages pushed after the yes (an empty commit saying `Closes #n`) never reach main
+          extra=(); [ -z "$moved" ] || extra=(-f commit_title="$title (#$PR)" -f commit_message="Merged by agent-team-merge: head $sha, card's yes on $pinned")
+          if ! out=$(gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f sha="$sha" -f merge_method=squash "${extra[@]}" 2>&1); then
             refuse "GitHub refused the merge: $(tr '\n' ' ' <<<"$out" | cut -c1-300)"
           fi
           if [ "$head_repo" = "$REPO" ]; then
@@ -123,7 +160,8 @@ jobs:
           for wf in $AFTER_MERGE_WORKFLOWS; do
             gh api -X POST "repos/$REPO/actions/workflows/$wf/dispatches" -f ref="$base" >/dev/null 2>&1 || echo "could not dispatch $wf"
           done
-          say "Merged by agent-team-merge: head $sha, as asked in $COMMENT_URL"
+          if [ -n "$moved" ]; then say "Merged by agent-team-merge: head $sha, as asked in $COMMENT_URL (the card's yes named $pinned; the PR's own diff is the same at both)"
+          else say "Merged by agent-team-merge: head $sha, as asked in $COMMENT_URL"; fi
           # --- end agent-team-merge script
   auto:
     name: agent-team-auto
@@ -134,6 +172,10 @@ jobs:
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.action == 'created' &&
        startsWith(github.event.comment.body, 'Judge review posted, head ') &&
        !contains(github.event.comment.body, 'agent-team-merge: ') &&
+       (github.event.comment.user.login == github.repository_owner ||
+        (vars.AGENT_ACCOUNT != '' && github.event.comment.user.login == vars.AGENT_ACCOUNT))) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.action == 'created' &&
+       startsWith(github.event.comment.body, 'Gemini review posted, head ') &&
        (github.event.comment.user.login == github.repository_owner ||
         (vars.AGENT_ACCOUNT != '' && github.event.comment.user.login == vars.AGENT_ACCOUNT))) ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
@@ -150,6 +192,7 @@ jobs:
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
           AGENT_ACCOUNT: ${{ vars.AGENT_ACCOUNT }}
+          GEMINI_REVIEWER: ${{ vars.GEMINI_REVIEWER }}
           PRS: ${{ github.event.pull_request.number || github.event.issue.number }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha }}
           AFTER_MERGE_WORKFLOWS: ${{ vars.AFTER_MERGE_WORKFLOWS }}
@@ -166,10 +209,17 @@ jobs:
           # a line that begins with <, comment, processing-instruction, declaration and CDATA markers anywhere, code fences, heading underlines, block tags
           MARKUP='^[[:space:]]*<|<!|-->|<\?|\?>|\]\]>|^[[:space:]]*(```|~~~)|^[[:space:]]*(=+|-{2,})[[:space:]]*$|<[[:space:]]*/?[[:space:]]*(details|summary|div|span|pre|script|style|textarea|template|table|p|section)([[:space:]>/]|$)'
           b64() { gh api "repos/$REPO/contents/$1?ref=$2" --jq .content | base64 -d; }
-          has() { # 0: the path exists at the ref; 1: it does not (404); anything else stops the run
-            local e
-            if e=$(gh api "repos/$REPO/contents/$1?ref=$2" --jq .sha 2>&1 >/dev/null); then return 0; fi
-            if grep -q 'HTTP 404' <<<"$e"; then return 1; fi
+          has() { # 0: the path exists at the ref (a file answers a JSON object, a directory an array); 1: gh's own "Not Found (HTTP 404)"; anything else stops the run
+            # gh puts the JSON body on stdout (no line end) and its error line on stderr: keep them apart. A bad ref answers "No commit found for the ref (HTTP 404)" and stops here;
+            # a directory where a file is expected (or the reverse) is the caller's to check
+            local out ef err rc=0
+            ef=$(mktemp) || { echo "could not tell whether $1 exists at $2"; exit 1; }
+            out=$(gh api "repos/$REPO/contents/$1?ref=$2" --jq type 2>"$ef") || rc=$?
+            err=$(cat "$ef"); rm -f "$ef"
+            if [ "$rc" = 0 ]; then
+              case "$out" in object | array) return 0 ;; esac
+            elif grep -qxF 'gh: Not Found (HTTP 404)' <<<"$err"; then return 1
+            fi
             echo "could not tell whether $1 exists at $2"; exit 1
           }
           settings() { awk '/^## Team settings[[:space:]]*$/ {f=1; next} /^## / {f=0} f'; }
@@ -570,10 +620,64 @@ jobs:
             inline=$(gh api --paginate "repos/$REPO/pulls/$PR/comments" --jq '.[] | select(.user.login == "'"$BOT"'" and .original_commit_id == "'"$code"'") | (.body // "") | test("'"$FIND"'") | tostring') \
               || { echo "could not read Codex's inline comments: unknown is not clean"; exit 1; }
             grep -qx true <<<"$inline" && bad=1
+            # a Gemini review stands in for Codex's (story AW, [J12]): a receipt comment `<!-- gemini-review-receipt` by the login in the
+            # repo variable GEMINI_REVIEWER (set by an admin, never by an agent). It counts only when
+            #  - its sha prefixes the last commit outside .team/reviews/** or a later one (those hold review files only),
+            #  - its text, after the first blank line, ends with the line `VERDICT: CLEAN` and holds no P0/P1 or M/S code in any case
+            #    (an empty, cut or free-text answer is no verdict; `VERDICT: FINDINGS` or a code blocks like Codex's),
+            #  - the account did not open the PR and the PR was not built by Gemini (`Built-by: agy|gemini` in its body or a commit
+            #    message, a Gemini `Co-Authored-By` trailer, a branch `agy/` or `gemini/`): Codex reviews those,
+            #  - from `github-actions[bot]`, its `**Digest:**` is the sha256 of that text and `**Run:**` is a finished, successful
+            #    workflow_dispatch of agent-team-model-review.yml on the default branch titled `agent-team-model-review PR <n> <sha> <digest>`:
+            #    a comment made by a PR branch's own workflow cannot match a run it did not start.
+            # A clean receipt also outweighs a Codex review that failed or ran out, never one that is still running.
+            gok=""; gbad=""; gnote=""
+            if [ -n "${GEMINI_REVIEWER:-}" ]; then
+              gmsgs=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[] | select(.user.login == "'"$GEMINI_REVIEWER"'") | (.body // "") as $b
+                | select($b | test("^\\s*<!-- gemini-review-receipt")) | [((($b | capture("Reviewed commit:\\*\\*\\s*`(?<s>[0-9a-f]{7,40})`").s)) // "-"), ((($b | capture("\\*\\*Run:\\*\\*\\s*(?<r>[0-9]+)").r)) // "-"), ((($b | capture("\\*\\*Digest:\\*\\*\\s*(?<d>[0-9a-f]{64})").d)) // "-"), ($b | @base64)] | @tsv') \
+                || { echo "could not list the PR's comments for a Gemini review"; exit 1; }
+              gcommits=$(gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq '.[] | (.commit.message // "")') || { echo "could not read the PR's commit messages"; exit 1; }
+              vlist=$(awk -v c="$code" '$0 == c {f=1} f' <<<"$shas")
+              pauthor=$(jq -r '.user.login // ""' <<<"$pr")
+              if [ "$pauthor" = "$GEMINI_REVIEWER" ]; then gnote="; the Gemini reviewer account opened the PR"
+              elif grep -qiE '^[[:space:]]*built-by:[[:space:]]*(agy|gemini).*$|^[[:space:]]*co-authored-by:.*gemini|^(agy|gemini)/' <<<"$(jq -r '(.body // ""), .head.ref' <<<"$pr")"$'\n'"$gcommits"; then
+                gnote="; the PR was built by Gemini or agy, so Codex must review it"
+              else
+                while IFS=$'\t' read -r gs gr gd gb; do
+                  [ -n "$gs" ] && [ "$gs" != - ] || continue
+                  gv=""; for c in $vlist; do [[ $c == "$gs"* ]] && gv=1; done
+                  [ -n "$gv" ] || continue
+                  gtext=$(base64 -d <<<"$gb" | tr -d '\r' | awk 'f {print} /^$/ {f=1}')
+                  # a finding counts first, whatever else is wrong with the receipt: it only ever makes the merge stricter
+                  if grep -qiE '\bP[01]\b|\b[MS][0-9]+\b' <<<"$gtext"; then gbad=1; continue; fi
+                  [ "$(grep . <<<"$gtext" | tail -n 1)" != 'VERDICT: FINDINGS' ] || { gbad=1; continue; }
+                  if [ "$GEMINI_REVIEWER" = 'github-actions[bot]' ]; then
+                    { [ "$gr" != - ] && [ "$gd" != - ]; } || { gnote="; a github-actions[bot] receipt names no run or digest"; continue; }
+                    [ "$(printf '%s' "$gtext" | sha256sum | cut -d' ' -f1)" = "$gd" ] || { gnote="; a receipt's digest is not its text's"; continue; }
+                    # a run that is gone (404) is no evidence: an old comment must not stop the job for good; any other error stops it, unknown is not clean
+                    run=$(gh api "repos/$REPO/actions/runs/$gr" --jq '[.event, .head_branch, .path, .status, .conclusion, .display_title, (.actor.login // ""), (.triggering_actor.login // "")] | @tsv' 2>&1) || {
+                      grep -q 'HTTP 404' <<<"$run" || { echo "could not read run $gr: $(tr '\n' ' ' <<<"$run" | cut -c1-200)"; exit 1; }
+                      gnote="; run $gr is gone"; continue; }
+                    IFS=$'\t' read -r r1 r2 r3 r4 r5 r6 ra rt <<<"$run"
+                    [ "$r1"$'\t'"$r2"$'\t'"$r3"$'\t'"$r4"$'\t'"$r5"$'\t'"$r6" = "workflow_dispatch"$'\t'"$defb"$'\t'".github/workflows/agent-team-model-review.yml"$'\t'"completed"$'\t'"success"$'\t'"agent-team-model-review PR $PR $gs $gd" ] || { gnote="; run $gr is not a finished dispatch of agent-team-model-review.yml on $defb for this PR, sha and text"; continue; }
+                    # whoever started it is the owner or AGENT_ACCOUNT, never a bot: a PR branch's workflow cannot dispatch it as them
+                    for who in "$ra" "$rt"; do
+                      [ -n "$who" ] && { [ "$who" = "$OWNER" ] || { [ -n "${AGENT_ACCOUNT:-}" ] && [ "$who" = "$AGENT_ACCOUNT" ]; }; } || { gnote="; run $gr was started by $who, not by $OWNER${AGENT_ACCOUNT:+ or $AGENT_ACCOUNT}"; continue 2; }
+                    done
+                  fi
+                  case "$(grep . <<<"$gtext" | tail -n 1)" in
+                    'VERDICT: CLEAN') gok=1 ;;
+                    *) gnote="; a Gemini receipt has no final VERDICT line" ;;
+                  esac
+                done <<<"$gmsgs"
+              fi
+            fi
             [ -z "$bad" ] || refuse "Codex left a P0/P1 or M/S finding on ${code:0:7}"
+            [ -z "$gbad" ] || refuse "Gemini left a P0/P1 or M/S finding on ${code:0:7}"
+            if [ -n "$gok" ]; then done_=1; failed=""; fi
             [ -z "$failed" ] || refuse "a Codex review of ${code:0:7} ended $failed"
             [ -z "$running" ] || later "a Codex review of ${code:0:7} is still running"
-            [ -n "$done_" ] || later "no finished Codex review of ${code:0:7} yet"
+            [ -n "$done_" ] || later "no finished Codex review of ${code:0:7} yet$gnote"
             fi
             # 6. every check on the head green, the latest run per name
             runs=$(gh api --paginate "repos/$REPO/commits/$head/check-runs?per_page=100" --jq '.check_runs[] | [.id, .name, .status, (.conclusion // "")] | @tsv') || { echo "could not list check runs"; exit 1; }
