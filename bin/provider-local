@@ -75,3 +75,43 @@ provider_handoff() {
   { printf '%s\n' "$sum" > "$mark.$$" && mv -f "$mark.$$" "$mark"; } || rm -f "$mark.$$"
   return 0
 }
+
+# provider_order_file CLONE ID OUTFILE: the Coder's order for story ID, composed from the plan on the clone's checkout the way
+# the Coordinator posts it (team/templates/codex.md § CLI work order): the header lines, the plan's `## Work order` unchanged,
+# the two closing lines. 0 when written; 1 when the story has no plan or the plan has no Work order (nothing is guessed).
+provider_order_file() {
+  local plan slug story title model wo tbc
+  plan="$(ls "$1"/.team/plans/"$2"-*.md 2>/dev/null | head -n 1)"; [ -n "$plan" ] || return 1
+  slug="$(basename "$plan" .md)"
+  wo="$(awk '/^## /{f=($0 ~ /^## Work order/); next} f' "$plan" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' | sed '1{/^[[:space:]]*$/d;}')"
+  [ -n "$(printf '%s' "$wo" | tr -d '[:space:]')" ] || return 1
+  story="$(ls "$1"/.team/backlog/"$2"-*.md "$1"/.team/backlog/_"$2"-*.md 2>/dev/null | head -n 1)"
+  title="$(sed -n 's/^title:[[:space:]]*//p' "${story:-/dev/null}" 2>/dev/null | head -n 1 | sed -e 's/^"//' -e 's/"$//')"
+  [ -n "$title" ] || return 1
+  model="$(sed -n 's/^codex-model:[[:space:]]*\([a-z][a-z0-9-]*\).*/\1/p' "$plan" | head -n 1)"
+  tbc="$(sed -n 's/^- \*\*Test before commit:\*\*[[:space:]]*//p' "$1/AGENTS.md" 2>/dev/null | head -n 1)"
+  {
+    echo "codex-cli: build"
+    echo "Branch: feat/$slug"
+    echo "Plan: .team/plans/$slug.md"
+    echo "PR title: $2: $title"
+    [ -z "$model" ] || echo "Model: $model"
+    echo
+    printf '%s\n\n' "$wo"
+    echo "Test before commit: ${tbc:-the command in AGENTS.md}; it and the Proof command must be green. The dependencies are installed and you run offline: run the tests that work offline and fix red before you finish, and say which you ran; never npm ci, npm install or anything that fetches. The poller runs both after you finish, with network, and they decide; a test that needs the network is no Hinder item."
+    echo 'Answer with: one line per acceptance criterion (`- [x] <criterion>: <how shown>`), then as the very last line `Hinder: inga` or `Hinder: <short list>`.'
+  } > "$3"
+}
+
+# provider_handoff_story REPO CLONE ID: the Coder's hand-over for one story: compose the order, find the story's open issue
+# (titled "ID: ...") and leave the order there once. 0 handed over or already there, 1 nothing to hand over (no plan, no issue)
+# or GitHub unreachable. gh is $PROVIDER_GH.
+provider_handoff_story() {
+  local gh="${PROVIDER_GH:-gh}" f issue
+  f="$(mktemp "${TMPDIR:-/tmp}/provider-order.XXXXXX")" || return 1
+  provider_order_file "$2" "$3" "$f" || { rm -f "$f"; return 1; }
+  issue="$("$gh" api -X GET search/issues -f q="repo:$1 is:issue is:open in:title \"$3:\"" --jq ".items[] | select(.title | startswith(\"$3: \")) | .number" 2>/dev/null | head -n 1)" || issue=""
+  [[ "$issue" =~ ^[0-9]+$ ]] || { rm -f "$f"; return 1; }
+  provider_handoff "$1" "$issue" "$f"; local rc=$?
+  rm -f "$f"; return "$rc"
+}

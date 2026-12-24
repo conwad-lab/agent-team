@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# tests for bin/local/role-loop.sh's quota handling, with the loop's helpers faked under a temporary HOME (no Codex, no gh,
+# no waiting). Run: bash tests/local-loop.test.sh
+set -u
+SKILL="$(cd "$(dirname "$0")/.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+fail=0; n=0
+ok()  { n=$((n+1)); echo "ok $n - $1"; }
+nok() { n=$((n+1)); fail=1; echo "not ok $n - $1"; }
+check() { if eval "$2"; then ok "$1"; else nok "$1"; fi; }
+
+export HOME="$T/home"; L="$HOME/agent-team-builds/local"
+mkdir -p "$L/bin" "$L/state" "$L/logs" "$HOME/.config/agent-team"
+CL="$T/repos/o-r/coder"; mkdir -p "$CL/.claude/skills" "$CL/.team/plans" "$CL/.team/backlog"
+ln -s "$SKILL" "$CL/.claude/skills/agent-team"
+git -C "$CL" init -q . 2>/dev/null; git -C "$CL" remote add origin git@github.com:o/r.git
+printf -- '- **Test before commit:** `npm test`\n' > "$CL/AGENTS.md"
+printf 'title: "Add a thing"\n' > "$CL/.team/backlog/012-add-thing.md"
+printf 'codex-model: sol - s\n## Work order\n\nGoal: g\nProof: t.sh - bash t.sh\n\n## Risks\nn\n' > "$CL/.team/plans/012-add-thing.md"
+export PROVIDER_WORK_DIR="$T/work"; mkdir -p "$PROVIDER_WORK_DIR"
+printf '#!/bin/bash\nprintf "012\\tplanned\\n"\n' > "$L/bin/gate.sh"
+printf '#!/bin/bash\necho 0\n' > "$L/bin/tokens-today.py"
+printf '#!/bin/bash\necho "$*" >> "%s/alarms"\n' "$T" > "$L/bin/alarm.sh"
+cat > "$L/bin/role-codex.sh" <<R
+#!/bin/bash
+echo ran >> "$T/runs"
+if [ -f "$T/quota" ]; then printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 20, 2099 9:00 PM.\n'; exit 1; fi
+exit 0
+R
+cat > "$T/gh" <<'G'
+#!/usr/bin/env bash
+case "$*" in
+  *"search/issues"*) echo 77 ;;
+  *"/labels"*) echo label >> "$T_POSTS.labels" ;;
+  *"/comments -X POST"*) echo posted >> "$T_POSTS" ;;
+esac
+G
+chmod +x "$L"/bin/* "$T/gh"
+printf '#!/bin/bash\necho "$1" >> "%s/naps"\n' "$T" > "$T/nap"; chmod +x "$T/nap"
+export PROVIDER_GH="$T/gh" T_POSTS="$T/posts" LOOP_SLEEP="$T/nap" PROVIDER_SLEEP="$T/nap" LOOP_MAX_ITER=2
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+reset() { rm -rf "$T/runs" "$T/posts" "$T/posts.labels" "$T/alarms" "$T/naps" "$T/quota" "$PROVIDER_WORK_DIR"/.provider-* "$L"/state/* "$L"/logs/*; : > "$T/naps"; }
+loop() { bash "$SKILL/bin/local/role-loop.sh" "$1" "$CL" > "$T/out" 2>&1; }
+runs() { [ -f "$T/runs" ] && wc -l < "$T/runs" | tr -d ' ' || echo 0; }
+
+# a run that fails with the quota line: cooled down, one alert, and the next round does not start Codex again
+reset; touch "$T/quota"; loop coder
+check "a quota run: one run, cooling to the named time, one alert" '[ "$(runs)" = 1 ] && [ -f $PROVIDER_WORK_DIR/.provider-out.codex ] && [ "$(wc -l < $T/alarms | tr -d " ")" = 1 ] && grep -q "quota spent" $T/alarms'
+rm -f "$L/state/coder.noop"; loop coder   # a later round (the 30-minute no-change rule is not what is tested here)
+check "the next round: no second start, the Coder's story is left to the poller once" '[ "$(runs)" = 1 ] && [ "$(wc -l < $T/posts | tr -d " ")" = 1 ] && grep -q "left to the poller" $L/logs/coder.log'
+
+# already cooling at the start: nothing starts, the shell waits (naps of at most the poll), the log is touched
+reset; echo $(( $(date +%s) + 3600 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"; loop coder
+check "cooling at the start: Codex is not started, the order is handed over, the wait is in the shell" '[ "$(runs)" = 0 ] && [ "$(wc -l < $T/posts | tr -d " ")" = 1 ] && [ -s $T/naps ] && grep -q "no start, waiting without a model" $L/logs/coder.log'
+reset; echo $(( $(date +%s) + 3600 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"; loop reviewer
+check "the Reviewer while cooling: waits, no start, nothing handed over" '[ "$(runs)" = 0 ] && [ ! -f $T/posts ] && [ -s $T/naps ]'
+# a story that already has a branch is not handed over as a fresh build
+reset; echo $(( $(date +%s) + 3600 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"
+git -C "$CL" update-ref refs/remotes/origin/feat/012-add-thing "$(git -C "$CL" commit-tree -m x "$(git -C "$CL" hash-object -t tree /dev/null)")" 2>/dev/null; loop coder
+check "a story with a branch: not handed over (the Coder has work to continue)" '[ ! -f $T/posts ] && [ "$(runs)" = 0 ]'
+git -C "$CL" update-ref -d refs/remotes/origin/feat/012-add-thing
+
+# not cooling and no quota: the loop runs as before
+reset; loop coder
+check "no quota: Codex is started as before" '[ "$(runs)" = 1 ] && [ ! -f $PROVIDER_WORK_DIR/.provider-out.codex ] && [ ! -f $T/alarms ]'
+# a failure that is no quota: no cooldown
+reset; printf '#!/bin/bash\necho ran >> "%s/runs"; echo "build failed"; exit 1\n' "$T" > "$L/bin/role-codex.sh"; loop coder
+check "a failed run that is no quota: no cooldown, no alert" '[ ! -f $PROVIDER_WORK_DIR/.provider-out.codex ] && [ ! -f $T/alarms ]'
+
+# an older rulebook pin without bin/provider-local: the loop works as before
+reset; rm -f "$CL/.claude/skills/agent-team"; mkdir -p "$CL/.claude/skills/agent-team"; cp -R "$SKILL/bin" "$CL/.claude/skills/agent-team/bin"; rm -f "$CL/.claude/skills/agent-team/bin/provider-local"; touch "$T/quota"; printf '#!/bin/bash\necho ran >> "%s/runs"; exit 0\n' "$T" > "$L/bin/role-codex.sh"
+loop coder
+check "no provider-local in the pinned rulebook: Codex starts as before" '[ "$(runs)" -ge 1 ]'
+
+echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

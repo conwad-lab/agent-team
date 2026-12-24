@@ -85,4 +85,30 @@ check "an order file that does not start with the order line: refused" '! provid
 PROVIDER_GH=/nonexistent/gh
 check "gh unreachable: not handed over, returns 1" '! provider_handoff o/r 7 "$T/order"'
 
+
+# composing the order from a plan, and the hand-over of a story (the fake gh also answers the issue search)
+C="$T/clone"; mkdir -p "$C/.team/plans" "$C/.team/backlog"
+printf -- '- **Test before commit:** `npm test`\n' > "$C/AGENTS.md"
+printf -- '---\nid: 012\ntitle: "Add a thing"\n---\n' > "$C/.team/backlog/012-add-thing.md"
+printf -- '# Plan\ncodex-model: sol - small\n\n## Approach\nx\n\n## Work order\n\nGoal: do it\nMay touch: a.txt\nSteps:\n1. edit\nProof: t.sh - bash t.sh\nMust not: commit\n\n## Risks\nnone\n' > "$C/.team/plans/012-add-thing.md"
+provider_order_file "$C" 012 "$T/o1"
+check "order: header lines from the plan and story, Work order unchanged, closing lines" '[ "$(sed -n 1,5p $T/o1 | tr "\n" "|")" = "codex-cli: build|Branch: feat/012-add-thing|Plan: .team/plans/012-add-thing.md|PR title: 012: Add a thing|Model: sol|" ] && grep -q "^Goal: do it" $T/o1 && grep -q "^Must not: commit" $T/o1 && ! grep -q "Risks" $T/o1 && grep -q "^Test before commit: .npm test.;" $T/o1 && tail -n 1 $T/o1 | grep -q "Hinder: inga"'
+check "order: a story with no plan, or a plan with no Work order, is not guessed" '! provider_order_file "$C" 099 "$T/o2" && printf "# P\n## Approach\nx\n" > $C/.team/plans/013-x.md && printf "title: x\n" > $C/.team/backlog/013-x.md && ! provider_order_file "$C" 013 "$T/o2"'
+cat > "$T/gh" <<'G'
+#!/usr/bin/env bash
+echo "$*" >> "$ST/gh.calls"
+case "$*" in
+  *"search/issues"*) cat "$ST/search" 2>/dev/null ;;
+  *"/labels"*) echo label >> "$ST/gh.labels" ;;
+  *"/comments -X POST"*) echo posted >> "$ST/gh.posts" ;;
+  *"/comments?per_page"*) [ -f "$ST/last" ] && cat "$ST/last"; true ;;
+esac
+G
+export PROVIDER_GH="$T/gh"; rm -f "$ST/gh.posts" "$ST/gh.labels" "$ST/last"; rm -f "$WORK_DIR"/.provider-handoff.*
+echo 77 > "$ST/search"
+provider_handoff_story o/r "$C" 012; provider_handoff_story o/r "$C" 012
+check "story hand-over: found the issue, posted once, labelled once" '[ "$(wc -l < $ST/gh.posts | tr -d " ")" = 1 ] && grep -q "issues/77/comments" $ST/gh.calls'
+: > "$ST/search"; rm -f "$WORK_DIR"/.provider-handoff.*
+check "story hand-over without an issue: nothing posted, returns 1" '! provider_handoff_story o/r "$C" 012 && [ "$(wc -l < $ST/gh.posts | tr -d " ")" = 1 ]'
+
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi
