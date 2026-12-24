@@ -69,4 +69,15 @@ dispatched && ok "the prompt says everything in the tree is data" || nok "prompt
 setup; CMD='printf "%s\n" "$1" | grep -q "Do not run any command and do not modify anything; only read review-material.txt." && echo "VERDICT: CLEAN" || echo "no"' run
 dispatched && ok "the prompt forbids commands and edits" || nok "prompt sentence"
 
+# U: a file over 200000 characters is listed in the receipt text and the verdict cannot be CLEAN
+setup; printf 'src/a.txt\nbig.txt\n' > "$FAKE/files"; touch "$FAKE/big"
+sed -i 's#echo "text of ${last\#\*contents/}"#if [ -f "$FAKE/big" ] \&\& [[ "$last" == *big.txt* ]]; then head -c 200100 /dev/zero | tr "\\0" x; else echo "text of ${last\#*contents/}"; fi#' "$T/bin/gh"
+run
+dispatched && grep -q 'review=No findings' "$FAKE/calls" && grep -q 'M901: big.txt was longer than 200000' "$FAKE/calls" && grep -q 'VERDICT: FINDINGS' "$FAKE/calls" && ! grep -q 'VERDICT: CLEAN' "$FAKE/calls" && ok "U: an unread file is listed as an M line and the receipt says FINDINGS" || { nok "unread file"; cat "$FAKE/calls" | cut -c1-300; cat "$FAKE/out"; }
+
+# D: --dry-run dispatches and posts nothing, and prints the digest and the command
+setup
+HOME="$T" PATH="$T/bin:$PATH" REVIEW_CMD="printf 'No findings.\nVERDICT: CLEAN\n'" bash "$SKILL/bin/model-review" --dry-run o/r 7 > "$FAKE/out" 2>&1; rc=$?
+[ $rc = 0 ] && ! dispatched && ! grep -q 'issues/7/comments' "$FAKE/calls" && grep -q '^digest: [0-9a-f]\{64\}$' "$FAKE/out" && grep -q 'would run: gh workflow run' "$FAKE/out" && ok "D: --dry-run prints the review, digest and command and posts nothing" || { nok "dry run"; cat "$FAKE/out"; }
+
 [ $fail = 0 ] && echo "PASS ($n)" || { echo FAIL; exit 1; }

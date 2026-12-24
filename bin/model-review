@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# bin/model-review <owner/repo> <pr>
+# bin/model-review [--dry-run] <owner/repo> <pr>
 # Runs on the host (agy needs the host's own login; runner VMs have none). Reviews the PR's current head with Gemini Neon from an empty
 # directory that holds only one text file made from the diff and the changed files, checks that the answer is a real verdict, starts `agent-team-model-review.yml`, which
 # posts the receipt as github-actions[bot], and wakes the merge job with `Gemini review posted, head <sha>` (team/SETUP.md § Walls in
 # full, Model review, [J12]). No API key: agy runs on the host's login. REVIEW_CMD, when set, replaces the agy call (it runs in that
-# directory, with the prompt as $1) so the script can be tested offline.
+# directory, with the prompt as $1) so the script can be tested offline. --dry-run does everything up to the dispatch, prints the review, the
+# digest and the command it would run, and posts nothing. A file the review did not read whole (over 200000 characters) is listed in the
+# review text as an M line and turns the verdict into FINDINGS, so such a receipt never counts as a clean review.
 set -euo pipefail
 trap 'echo "model-review: a step failed (line $LINENO): nothing posted" >&2' ERR
+dry=0; [ "${1:-}" = --dry-run ] && { dry=1; shift; }
 repo=${1:?owner/repo}; pr=${2:?pr number}
 [[ $pr =~ ^[0-9]+$ ]] || { echo "pr must be a number" >&2; exit 2; }
 pj=$(gh api "repos/$repo/pulls/$pr"); head=$(jq -r .head.sha <<<"$pj")
@@ -16,7 +19,7 @@ commits=$(gh api --paginate "repos/$repo/pulls/$pr/commits" --jq '.[] | (.commit
 if grep -qiE '^[[:space:]]*built-by:[[:space:]]*(agy|gemini).*$|^[[:space:]]*co-authored-by:.*gemini|^(agy|gemini)/' <<<"$(jq -r '(.body // ""), .head.ref' <<<"$pj")"$'\n'"$commits"; then
   echo "the PR is built by Gemini or agy: a Gemini review would not count; Codex must review it" >&2; exit 1
 fi
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d); unreadf=$(mktemp); trap 'rm -rf "$work" "$unreadf"' EXIT
 # Nothing of the PR becomes a path: agy discovers hooks, plugins, rules and skills by name in its working directory and above it
 # (.agents/, GEMINI.md, ...). It runs in a new directory that holds one file of ours, review-material.txt: the diff and the full text
 # of each changed file, as plain text. Any failure in this preparation aborts the review.
@@ -26,12 +29,12 @@ changed=$(gh api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | select(.st
 {
   echo "=== PR.diff ==="
   gh api -H 'Accept: application/vnd.github.diff' "repos/$repo/pulls/$pr"
-  total=0
+  total=0; : > "$unreadf"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     enc=$(jq -rn --arg f "$f" '$f | @uri' | sed 's/%2F/\//g')
     body=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$enc?ref=$head")
-    [ "${#body}" -le 200000 ] || body="(file longer than 200000 characters: only the diff above covers it)"
+    [ "${#body}" -le 200000 ] || { echo "$f" >> "$unreadf"; body="(file longer than 200000 characters: only the diff above covers it)"; }
     total=$((total + ${#body})); [ "$total" -le 2000000 ] || { echo "the changed files are too large to review whole" >&2; exit 1; }
     printf '\n=== changed file: %s ===\n%s\n' "$f" "$body"
   done <<<"$changed"
@@ -45,8 +48,17 @@ cd /
 [ -n "$out" ] || { echo "agy gave no answer: nothing posted" >&2; exit 1; }
 [ "${#out}" -le 60000 ] || { echo "the answer is longer than a dispatch input holds: nothing posted, a cut review is no review" >&2; exit 1; }
 case "$(grep . <<<"$out" | tail -n 1)" in 'VERDICT: CLEAN'|'VERDICT: FINDINGS') ;; *) echo "the answer does not end with VERDICT: CLEAN or VERDICT: FINDINGS: nothing posted" >&2; exit 1 ;; esac
+if [ -s "$unreadf" ]; then # a file the review did not read whole: say so in the text, and never let the verdict be CLEAN
+  out=$(grep . <<<"$out" | sed '$d'); i=900
+  while IFS= read -r f; do i=$((i+1)); out+=$'\n'"M$i: $f was longer than 200000 characters and was not read whole; only its diff was reviewed"; done < "$unreadf"
+  out+=$'\n'"VERDICT: FINDINGS"
+fi
 digest=$(printf '%s' "$out" | sha256sum | cut -d' ' -f1)
 [ "$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)" = "$head" ] || { echo "the head moved during the review: nothing posted" >&2; exit 1; }
+if [ "$dry" = 1 ]; then
+  printf '%s\n--- dry run: nothing dispatched or posted ---\nhead: %s\ndigest: %s\nunread files: %s\nwould run: gh workflow run agent-team-model-review.yml --repo %s -f pr=%s -f sha=%s -f digest=%s -f review=<the text above>\n' "$out" "$head" "$digest" "$(paste -sd, "$unreadf" | sed 's/^$/none/')" "$repo" "$pr" "$head" "$digest"
+  exit 0
+fi
 t=$(( $(date +%s) - 120 )) # two minutes of margin for clock skew
 since=$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$t" +%Y-%m-%dT%H:%M:%SZ)
 gh workflow run agent-team-model-review.yml --repo "$repo" -f pr="$pr" -f sha="$head" -f digest="$digest" -f review="$out"
