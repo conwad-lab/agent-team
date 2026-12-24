@@ -33,5 +33,5 @@ model: strongest
 
 ## Risks
 - The reset time is read as the host's local time; a wrong time zone on the host shifts the wake-up, and the waiting comment shows it in UTC.
-- A quota phrase in a failed run that is not a quota (a test that prints "too many requests") is misread as one: the cooldown is then the output's time or an hour, and the order waits instead of bouncing.
+- A quota phrase in a failed run that is not a quota is misread as one: the cooldown is then the output's time or an hour, and the order waits instead of bouncing. Only an `ERROR:` line near the end of the output counts, so a build's test output that prints a 429 or a rate limit is not read as a quota.
 - Fix rounds in container mode use the same chain; a quota in a fix round ends in a bounce that keeps the work.

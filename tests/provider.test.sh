@@ -26,7 +26,7 @@ check "quota table: both Codex lines hit, a test failure does not" 'provider_quo
 R1='ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 22nd, 2026 12:21 AM.'
 R2='ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 7:32 PM.'
 { echo some output; printf "$R1\n$R1\n"; echo tokens used; } > "$T/real1"; { echo some output; printf "$R2\n$R2\n"; echo tokens used; } > "$T/real2"
-check "real Codex lines (typographic apostrophe, doubled, with trailing output): both hit, end time read" 'provider_quota codex "$T/real1" && provider_quota codex "$T/real2" && [ "$(TZ=UTC provider_reset_epoch "$T/real1")" = 1797898860 ] && [ "$(PROVIDER_NOW=1797800000 TZ=UTC provider_reset_epoch "$T/real2")" -gt 1797800000 ]'
+check "real Codex lines (typographic apostrophe, doubled, with trailing output): both hit, end time read" 'provider_quota codex "$T/real1" && provider_quota codex "$T/real2" && [ "$(TZ=UTC provider_reset_epoch "$T/real1")" = 1797898920 ] && [ "$(PROVIDER_NOW=1797800000 TZ=UTC provider_reset_epoch "$T/real2")" -gt 1797800000 ]'
 
 # the clock formats
 E1="$(TZ=UTC provider_parse_clock 'Dec 22nd, 2026 12:21 AM.')"
@@ -111,7 +111,7 @@ calls=""; provider_chain "codex" fake_install fake_reset; rc=$PROVIDER_OUT; NOT_
 check "chain: NOT_QUOTA keeps an install failure from cooling the provider" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
 # a carriage return in the output does not eat a letter r of the month ("Mar", BSD sed read \r as the letter)
 printf 'ERROR: You have hit your usage limit. try again at Mar 5th, 2027 1:05 PM.\r\n' > "$T/qr"
-check "reset time: a CR line ending and the month Mar" '[ "$(TZ=UTC provider_reset_epoch "$T/qr")" = 1804251900 ]'
+check "reset time: a CR line ending and the month Mar" '[ "$(TZ=UTC provider_reset_epoch "$T/qr")" = 1804251960 ]'
 # the seconds are set explicitly, never the current second
 check "clock: seconds are zero" '[ "$(( $(TZ=UTC provider_parse_clock "Dec 22nd, 2026 12:21 AM") % 60 ))" = 0 ]'
 
@@ -137,7 +137,7 @@ printf 'FAIL tests/api.test.js\n  AssertionError: expected 429 Too Many Requests
 { echo "ERROR: You have hit your usage limit. try again at 7:32 PM."; i=0; while [ "$i" -lt 60 ]; do echo "later line $i"; i=$((i+1)); done; } > "$T/qold"
 check "quota: a test's own 429 and rate-limit text is no quota, nor is an error line far from the end" '! provider_quota codex "$T/qtest" && ! provider_quota codex "$T/qold"'
 printf 'try again at 5:00 PM.\nERROR: You have hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n' > "$T/qtwo"
-check "reset time: the last try-again line wins" '[ "$(TZ=UTC provider_reset_epoch "$T/qtwo")" = 1797898860 ]'
+check "reset time: the last try-again line wins" '[ "$(TZ=UTC provider_reset_epoch "$T/qtwo")" = 1797898920 ]'
 PROVIDER_COOLDOWN_MIN=0; E_0="$(provider_cool codex "$T/none")"; PROVIDER_COOLDOWN_MIN=60; provider_ok codex
 check "cooldown: PROVIDER_COOLDOWN_MIN=0 is not a zero-minute cooldown" '[ "$E_0" = $((NOW + 3600)) ]'
 FAKE_MODE=quota; PROVIDER_FROM=""; calls=""; provider_chain "codex" fake_run fake_reset; provider_ok codex
@@ -145,4 +145,17 @@ FAKE_MODE=ok; calls=""; provider_chain "codex" fake_run fake_reset
 check "chain: PROVIDER_FROM from an earlier chain is kept for the caller to show" '[ "$PROVIDER_FROM" = codex ]'
 PROVIDER_FROM=""
 
+
+# S1: a minute-precise time of day that is now or just passed is not tomorrow; the cooldown never ends before the named minute is over.
+# The time of day is read against the host's own date, so these use the real clock (a midnight crossing is not testable without faking `date`)
+NOWC="$(date +%s)"; export PROVIDER_NOW=$NOWC
+at() { printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at %s.\n' "$(date -d "@$(( NOWC + $1 ))" '+%-I:%M %p')" > "$T/s$2"; }
+at 0 1; at -420 2; at -1800 3; at 420 5
+check "S1: the current minute: not tomorrow (the end is less than 2 minutes away)" '[ "$(provider_reset_epoch "$T/s1")" -le $(( NOWC + 120 )) ]'
+rm -f "$T"/work/.provider-*
+check "S1: the cooldown for it is the fallback or the minute's end, never a day" '[ "$(provider_cool codex "$T/s1")" -le $(( NOWC + 3600 )) ]'
+check "S1: 7 minutes ago is just passed, not tomorrow" '[ "$(provider_reset_epoch "$T/s2")" -le "$NOWC" ]'
+check "S1: 30 minutes ago still means tomorrow" '[ "$(provider_reset_epoch "$T/s3")" -gt $(( NOWC + 80000 )) ]'
+check "S1: a time 7 minutes ahead stays ahead, a minute past it" '[ "$(provider_reset_epoch "$T/s5")" -gt $(( NOWC + 300 )) ] && [ "$(provider_reset_epoch "$T/s5")" -lt $(( NOWC + 600 )) ]'
+unset PROVIDER_NOW
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi
