@@ -209,9 +209,9 @@ jobs:
           # a line that begins with <, comment, processing-instruction, declaration and CDATA markers anywhere, code fences, heading underlines, block tags
           MARKUP='^[[:space:]]*<|<!|-->|<\?|\?>|\]\]>|^[[:space:]]*(```|~~~)|^[[:space:]]*(=+|-{2,})[[:space:]]*$|<[[:space:]]*/?[[:space:]]*(details|summary|div|span|pre|script|style|textarea|template|table|p|section)([[:space:]>/]|$)'
           b64() { gh api "repos/$REPO/contents/$1?ref=$2" --jq .content | base64 -d; }
-          has() { # 0: the path exists at the ref; 1: it does not (404); anything else stops the run
+          has() { # 0: the path exists at the ref (a file or a directory); 1: it does not (404); anything else stops the run
             local e
-            if e=$(gh api "repos/$REPO/contents/$1?ref=$2" --jq .sha 2>&1 >/dev/null); then return 0; fi
+            if e=$(gh api "repos/$REPO/contents/$1?ref=$2" --jq type 2>&1 >/dev/null); then return 0; fi
             if grep -q 'HTTP 404' <<<"$e"; then return 1; fi
             echo "could not tell whether $1 exists at $2"; exit 1
           }

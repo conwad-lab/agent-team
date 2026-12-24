@@ -845,6 +845,8 @@ content repos/o/r/contents/AGENTS.md main "$(agents2 'rules, agreed' none claude
 agreed_merge "Human approval in CLOUD.md"
 agreed_setup; files '.[1].filename="private/x"'; agreed_refusal "private/x is on Human-only paths" card
 agreed_setup; files '.[1] += {status:"renamed",previous_filename:"private/y"}'; agreed_refusal "private/y is on Human-only paths" card
+# v0.8.38: GitHub answers a directory with a JSON array, so `has .team` must not index it with `.sha` (dignify-your-craft, main 9fe88c2: "could not tell whether .team exists at main")
+agreed_setup; put "repos/o/r/contents/.team?ref=main" '[{"type":"file","name":"team.md","sha":"abc"}]'; agreed_merge "where .team is a directory (an array answer)"
 agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed unreadable claude)"; agreed_refusal "the Human-only paths line" card
 agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed '`private/**` unreadable' claude)"; agreed_refusal "the Human-only paths line" card
 agreed_setup; files '.[1] += {status:"renamed",previous_filename:".claude/skills/agent-team"}'; arun
