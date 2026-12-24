@@ -20,6 +20,9 @@ cat > "$T/bin/gh" <<'G'
 echo "$*" >> "$FAKE/calls"
 case "$*" in
   "api repos/o/r/pulls/7") cat "$FAKE/pr.json" ;;
+  "api repos/o/r/compare/"*"..."*" --jq .status") [ -f "$FAKE/rel" ] && cat "$FAKE/rel" || echo ahead ;;
+  "api repos/o/r/git/trees/"*) f="$FAKE/tree-${2##*/trees/}"; f="${f%%:*}"; if [ -f "$f" ]; then cat "$f"; else echo '{"truncated":false,"tree":[{"path":"a.json","mode":"100644"},{"path":"007-x.md","mode":"100644"},{"path":"b.json","mode":"100644"}]}'; fi ;;
+  "api --paginate repos/o/r/compare/main..."*" --jq"*) f="$FAKE/own-${3##*...}"; [ -f "$f" ] && jq -r "${*: -1}" "$f" || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;;
   "api repos/o/r/contents/.team?ref=main") [ -f "$FAKE/team-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; [ -f "$FAKE/has-team" ] && echo '[]' || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api --paginate repos/o/r/pulls/7/files --jq"*) printf '%s\n' .team/reviews/007-x.md .team/reviews/007-x.response.md src/a.js ;;
   "api repos/o/r/contents/.team/reviews/007-x.md?ref="*) [ -f "$FAKE/review-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; base64 < "$FAKE/review.md" ;;
@@ -979,6 +982,77 @@ grep -q "startsWith(github.event.comment.body, 'Gemini review posted, head ')" "
 grep -q "startsWith(github.event.comment.body, 'Judge review posted, head ')" "$WF" && ok "auto: the Judge's 'Judge review posted' comment wakes the job" || nok "auto: wake comment"
 
 grep -q "workflows: \[" "$WF" && grep -q 'pull_request_target' "$WF" && grep -q "github.event.action == 'created' && github.event.issue.pull_request" "$WF" && grep -q "user.login == 'chatgpt-codex-connector\[bot\]'" "$WF" && ok "auto: triggers on the PR, Codex's comments and finished CI" || nok "auto: triggers"
+
+# v0.8.37: the human's yes on a card outlives a later head that only brings in newer main, and the workflow checks it
+H=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+CARD="Approved by Conny on a decision card, 2026-12-24, head $S"
+FA='{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":"@@ -0,0 +1 @@\n+y"}]}'
+own() { printf '%s' "$2" > "$FAKE/own-$1"; }
+stale() { setup "feat: x" false $H; : > "$FAKE/comments"; own $S "$FA"; own $H "$FA"; }
+mergedh() { grep -q "^api -X PUT repos/o/r/pulls/7/merge -f sha=$H -f merge_method=squash" "$FAKE/calls"; }
+
+stale; run "$CARD
+agent-team-merge: $S"
+mergedh && grep -q "commit_message=Merged by agent-team-merge: head $H, card's yes on $S" "$FAKE/calls" && said "the card's yes named $S" && [ "$(cat "$FAKE/rc")" = 0 ] && ok "card yes, newer head, own diff the same: merges the head, says which sha the yes named" || nok "stale card yes merges"
+
+stale; run "agent-team-merge: $S"
+! mergedh && ! merged && said "not the pinned $S" && ok "newer head without a card line: still refused" || nok "newer head without a card"
+
+stale; run "Approved by Conny on a decision card, 2026-12-24, head 1111111
+agent-team-merge: $S"
+! mergedh && said "not the pinned $S" && ok "card line for another head: refused" || nok "card for another head"
+
+stale; echo diverged > "$FAKE/rel"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "diverged of it" && ok "head that does not contain the pinned one: refused" || nok "diverged head"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b2","patch":"@@ -0,0 +1 @@\n+z"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":"@@ -0,0 +1 @@\n+y"}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "a PR file changed after the yes: refused" || nok "changed file"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"},{"filename":"data/b.json","status":"added","sha":"b3","patch":"@@ -0,0 +1 @@\n+q"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":"@@ -0,0 +1 @@\n+y"}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "a file added after the yes: refused" || nok "added file"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "a file dropped after the yes: refused" || nok "dropped file"
+
+stale; own $H '{"files":[{"filename":"data/a.json","status":"added","sha":"b1","patch":"@@ -0,0 +1 @@\n+x"},{"filename":".team/reviews/007-x.md","status":"added","sha":"r1","patch":""}]}'; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "no patch" && ok "a file with no patch on GitHub: refused, never assumed unchanged" || nok "no patch"
+
+stale; rm "$FAKE/own-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff at the head" && [ "$(cat "$FAKE/rc")" = 1 ] && ok "own diff unreadable at the head: refused" || nok "unreadable head diff"
+
+stale; rm "$FAKE/own-$S"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff at the pinned" && ok "own diff unreadable at the pinned sha: refused" || nok "unreadable pinned diff"
+
+stale; printf '{"state":"open","draft":false,"title":"feat: x","head":{"sha":"%s","ref":"feat","repo":{"full_name":"x/r"}},"base":{"ref":"main"}}' $H > "$FAKE/pr.json"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "another repo" && ok "head from another repo: refused" || nok "fork head"
+
+stale; printf -- '---\nverdict: request-changes\n---\n' > "$FAKE/review.md"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "no review file" && ok "newer head, review file not approving: still refused" || nok "newer head without approving review"
+
+stale; echo '{"truncated":false,"tree":[{"path":"a.json","mode":"100755"},{"path":"007-x.md","mode":"100644"}]}' > "$FAKE/tree-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "only the Git mode of a file changed (100644 to 100755): refused" || nok "mode change"
+
+stale; echo '{"truncated":true,"tree":[]}' > "$FAKE/tree-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff at the head" && ok "truncated tree: refused" || nok "truncated tree"
+
+stale; big=$(jq -n '{files: [range(0;300) | {filename: "data/f\(.).json", status: "added", sha: "b", patch: "@@ -0,0 +1 @@\n+x"}]}'); own $S "$big"; own $H "$big"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff" && ok "300 files (compare's cap, more may be hidden): refused" || nok "300 files"
+
+setup "feat: x" false $S; : > "$FAKE/comments"; run "$CARD
+agent-team-merge: $S"
+merged && ! said "the card's yes named" && ok "unchanged head with a card line: merges as before, no moved-head note" || nok "unchanged head with card"
 
 grep -q 'github.event.comment.body }}' "$WF" && ! grep -qE 'run:.*\$\{\{' "$WF" && ok "comment body reaches the script only through env" || nok "body through env"
 grep -q 'actions/checkout' "$WF" && nok "checks out no code" || ok "checks out no code"
