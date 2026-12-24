@@ -847,6 +847,14 @@ agreed_setup; files '.[1].filename="private/x"'; agreed_refusal "private/x is on
 agreed_setup; files '.[1] += {status:"renamed",previous_filename:"private/y"}'; agreed_refusal "private/y is on Human-only paths" card
 # v0.8.38: GitHub answers a directory with a JSON array, so `has .team` must not index it with `.sha` (dignify-your-craft, main 9fe88c2: "could not tell whether .team exists at main")
 agreed_setup; put "repos/o/r/contents/.team?ref=main" '[{"type":"file","name":"team.md","sha":"abc"}]'; agreed_merge "where .team is a directory (an array answer)"
+# the directory counts as present: with no approving review file the run waits instead of skipping the check
+agreed_setup; put "repos/o/r/contents/.team?ref=main" '[{"type":"file","name":"team.md","sha":"abc"}]'; content repos/o/r/contents/.team/reviews/030-bump.md "$H" $'---\nverdict: request-changes\n---\n'; arun
+! amerged && grep -q "no review file with" "$A/out" && ok "agreed: .team as a directory still needs the approving review file" || { nok "agreed: .team directory without review file"; cat "$A/out"; }
+# only gh's own "Not Found (HTTP 404)" means absent: a bad ref, or an answer that is neither object nor array, stops the run
+agreed_setup; printf 'gh: No commit found for the ref main (HTTP 404)\n' > "$A/repos~o~r~contents~.team?ref=main.err"; arun
+! amerged && grep -q "could not tell whether .team exists at main" "$A/out" && ok "agreed: a bad ref (404 with another message) stops the run" || { nok "agreed: bad ref"; cat "$A/out"; }
+agreed_setup; put "repos/o/r/contents/.team?ref=main" '"nonsense"'; arun
+! amerged && grep -q "could not tell whether .team exists at main" "$A/out" && ok "agreed: an answer that is neither object nor array stops the run" || { nok "agreed: odd answer"; cat "$A/out"; }
 agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed unreadable claude)"; agreed_refusal "the Human-only paths line" card
 agreed_setup; content repos/o/r/contents/AGENTS.md main "$(agents_md agreed '`private/**` unreadable' claude)"; agreed_refusal "the Human-only paths line" card
 agreed_setup; files '.[1] += {status:"renamed",previous_filename:".claude/skills/agent-team"}'; arun

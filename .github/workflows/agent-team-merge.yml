@@ -115,7 +115,7 @@ jobs:
             *)
               has_team=""
               if team_out=$(gh api "repos/$REPO/contents/.team?ref=$base" 2>&1); then has_team=1
-              elif ! grep -q 'HTTP 404' <<<"$team_out"; then refuse "could not tell whether the repo has .team/: $(tr '\n' ' ' <<<"$team_out" | cut -c1-200)"
+              elif ! grep -qxF 'gh: Not Found (HTTP 404)' <<<"$team_out"; then refuse "could not tell whether the repo has .team/: $(tr '\n' ' ' <<<"$team_out" | cut -c1-200)"
               fi
               if [ -n "$has_team" ]; then
                 files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | select(.status != "removed") | .filename') || refuse "could not list the PR's files"
@@ -209,10 +209,14 @@ jobs:
           # a line that begins with <, comment, processing-instruction, declaration and CDATA markers anywhere, code fences, heading underlines, block tags
           MARKUP='^[[:space:]]*<|<!|-->|<\?|\?>|\]\]>|^[[:space:]]*(```|~~~)|^[[:space:]]*(=+|-{2,})[[:space:]]*$|<[[:space:]]*/?[[:space:]]*(details|summary|div|span|pre|script|style|textarea|template|table|p|section)([[:space:]>/]|$)'
           b64() { gh api "repos/$REPO/contents/$1?ref=$2" --jq .content | base64 -d; }
-          has() { # 0: the path exists at the ref (a file or a directory); 1: it does not (404); anything else stops the run
-            local e
-            if e=$(gh api "repos/$REPO/contents/$1?ref=$2" --jq type 2>&1 >/dev/null); then return 0; fi
-            if grep -q 'HTTP 404' <<<"$e"; then return 1; fi
+          has() { # 0: the path exists at the ref (a file answers a JSON object, a directory an array); 1: gh's own "Not Found (HTTP 404)"; anything else stops the run
+            # a bad ref answers "No commit found for the ref (HTTP 404)" and stops here; a directory where a file is expected (or the reverse) is the caller's to check
+            local out rc=0
+            out=$(gh api "repos/$REPO/contents/$1?ref=$2" --jq type 2>&1) || rc=$?
+            if [ "$rc" = 0 ]; then
+              case "$out" in object | array) return 0 ;; esac
+            elif grep -qxF 'gh: Not Found (HTTP 404)' <<<"$out"; then return 1
+            fi
             echo "could not tell whether $1 exists at $2"; exit 1
           }
           settings() { awk '/^## Team settings[[:space:]]*$/ {f=1; next} /^## / {f=0} f'; }
