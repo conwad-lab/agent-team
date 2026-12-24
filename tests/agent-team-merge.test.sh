@@ -23,7 +23,7 @@ case "$*" in
   "api repos/o/r/compare/"*"..."*" --jq .status") [ -f "$FAKE/rel" ] && cat "$FAKE/rel" || echo ahead ;;
   "api repos/o/r/git/trees/"*) f="$FAKE/tree-${2##*/trees/}"; f="${f%%:*}"; if [ -f "$f" ]; then cat "$f"; else echo '{"truncated":false,"tree":[{"path":"a.json","mode":"100644"},{"path":"007-x.md","mode":"100644"},{"path":"b.json","mode":"100644"}]}'; fi ;;
   "api --paginate repos/o/r/compare/main..."*" --jq"*) f="$FAKE/own-${3##*...}"; [ -f "$f" ] && jq -r "${*: -1}" "$f" || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;;
-  "api repos/o/r/contents/.team?ref=main") [ -f "$FAKE/team-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; [ -f "$FAKE/has-team" ] && echo '[]' || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
+  "api repos/o/r/contents/.team?ref=main") [ -f "$FAKE/team-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; [ -f "$FAKE/has-team" ] && echo '[]' || { printf '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api --paginate repos/o/r/pulls/7/files --jq"*) printf '%s\n' .team/reviews/007-x.md .team/reviews/007-x.response.md src/a.js ;;
   "api repos/o/r/contents/.team/reviews/007-x.md?ref="*) [ -f "$FAKE/review-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; base64 < "$FAKE/review.md" ;;
   "api repos/o/r/contents/.team/reviews/007-x.response.md?ref="*) printf 'verdict: approve\n' | base64 ;;
@@ -180,8 +180,8 @@ if [ "$method" != GET ]; then
   echo '{}'; exit 0
 fi
 f="$A/${path//\//\~}"
-[ -f "$f.err" ] && { cat "$f.err" >&2; exit 1; }
-[ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+[ -f "$f.err" ] && { printf '{"message":"error"}'; cat "$f.err" >&2; exit 1; }
+[ -f "$f" ] || { printf '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 if [ -n "$jqx" ]; then jq -r "$jqx" "$f"; else cat "$f"; fi
 G
 chmod +x "$T/abin/gh"
@@ -847,6 +847,9 @@ agreed_setup; files '.[1].filename="private/x"'; agreed_refusal "private/x is on
 agreed_setup; files '.[1] += {status:"renamed",previous_filename:"private/y"}'; agreed_refusal "private/y is on Human-only paths" card
 # v0.8.38: GitHub answers a directory with a JSON array, so `has .team` must not index it with `.sha` (dignify-your-craft, main 9fe88c2: "could not tell whether .team exists at main")
 agreed_setup; put "repos/o/r/contents/.team?ref=main" '[{"type":"file","name":"team.md","sha":"abc"}]'; agreed_merge "where .team is a directory (an array answer)"
+# a missing .team answers 404 (body on stdout without a line end, error line on stderr): absent, the review check is skipped
+agreed_setup; rm "$A/repos~o~r~contents~.team?ref=main"; content repos/o/r/contents/.team/reviews/030-bump.md "$H" $'---\nverdict: request-changes\n---\n'; arun
+amerged && ok "agreed: a missing .team (404) is absent, not an unknown error" || { nok "agreed: missing .team"; cat "$A/out"; }
 # the directory counts as present: with no approving review file the run waits instead of skipping the check
 agreed_setup; put "repos/o/r/contents/.team?ref=main" '[{"type":"file","name":"team.md","sha":"abc"}]'; content repos/o/r/contents/.team/reviews/030-bump.md "$H" $'---\nverdict: request-changes\n---\n'; arun
 ! amerged && grep -q "no review file with" "$A/out" && ok "agreed: .team as a directory still needs the approving review file" || { nok "agreed: .team directory without review file"; cat "$A/out"; }
