@@ -8,7 +8,7 @@ One file per project, `MODELS.md` in the project folder (beside `BOARD.md`), whi
 
 ```
 - light: claude-sonnet-5-5 — since 2026-11-16 — Conny on card "Modellval"
-- standard: claude-opus-5-5 — since 2026-11-16 — Conny on card "Modellval"
+- standard: claude-opus-5-6 — since 2026-12-24 — Conny (project thread)
 - strongest: claude-fable-5-2 — since 2026-11-16 — Conny on card "Modellval"
 - astra: gpt-6-astra — since 2026-11-18 — codex-cli install
 - sol: gpt-6-sol — since 2026-11-21 — codex-cli install
