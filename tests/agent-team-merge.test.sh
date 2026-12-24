@@ -177,6 +177,7 @@ if [ "$method" != GET ]; then
   echo '{}'; exit 0
 fi
 f="$A/${path//\//\~}"
+[ -f "$f.err" ] && { cat "$f.err" >&2; exit 1; }
 [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 if [ -n "$jqx" ]; then jq -r "$jqx" "$f"; else cat "$f"; fi
 G
@@ -940,7 +941,7 @@ agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$GENUINE"; GR="$BOTL" arun
 ! amerged && ok "forged: a run whose title carries another digest does not count" || nok "forged run digest"
 # E: a run that is gone is no evidence, and no error: an old comment must not stop the job for good
 agreed_setup; brec 78 "$CLEANTXT" $C; GR="$BOTL" arun
-! amerged && [ "$(cat "$A/rc")" = 0 ] && grep -q "could not be read" "$A/out" && ok "a deleted or expired run rejects the receipt without failing the job" || nok "bot run unreadable"
+! amerged && [ "$(cat "$A/rc")" = 0 ] && grep -q "is gone" "$A/out" && ok "a deleted or expired run (404) rejects the receipt without failing the job" || nok "bot run unreadable"
 agreed_setup; brec 78 "$CLEANTXT" $C; GR="$BOTL" arun
 ! amerged && nocodex && ok "a receipt whose run is gone leaves the job waiting for a finished review" || nok "bot run gone waits"
 # C: who started the run
@@ -952,6 +953,18 @@ agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main
 ! amerged && ok "C: the triggering actor must be the owner too" || nok "triggering actor"
 agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" agent agent; AA=agent GR="$BOTL" arun
 amerged && ok "C: AGENT_ACCOUNT may have started the run" || { nok "agent account actor"; cat "$A/out"; }
+# 1: a 404 on the run is no evidence; any other error stops the job; a finding counts before the run is read
+agreed_setup; brec 77 "$CLEANTXT" $C; echo "gh: Bad Gateway (HTTP 502)" > "$A/repos~o~r~actions~runs~77.err"; GR="$BOTL" arun
+! amerged && [ "$(cat "$A/rc")" = 1 ] && grep -q "could not read run 77" "$A/out" && ok "a 502 on the run stops the job: unknown is not clean" || nok "run 502"
+agreed_setup; brec 77 "$GENUINE" $C; echo "gh: Bad Gateway (HTTP 502)" > "$A/repos~o~r~actions~runs~77.err"; GR="$BOTL" arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "a receipt with findings blocks even when its run cannot be read" || nok "finding before run"
+agreed_setup; brec 77 "$GENUINE" $C; GR="$BOTL" arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "a receipt with findings blocks even when its run does not exist" || nok "finding no run"
+# 3: Built-by with a suffix, on a whole line
+for mark in 'Built-by: gemini-4-neon' 'built-by: agy (Gemini Neon)'; do
+  agreed_setup; mrec gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"body\":\"$mark\",\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
+  ! amerged && grep -q "the PR was built by Gemini or agy" "$A/out" && ok "3: '$mark' marks a Gemini build" || nok "built-by suffix $mark"
+done
 # D: carriage returns in the comment
 agreed_setup; put repos/o/r/issues/7/comments "$(jq -n --arg b $'<!-- gemini-review-receipt:v1 -->\r\n**Reviewed commit:** `2222222`\r\n\r\nM1 real defect\r\nVERDICT: CLEAN\r\n' '[{id:30,user:{login:"gem"},body:$b}]')"; GR=gem arun
 ! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "D: a CRLF receipt is read in full: its finding blocks" || nok "crlf finding"
