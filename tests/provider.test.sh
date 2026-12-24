@@ -22,6 +22,12 @@ printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade. try again at Dec
 printf 'test failed: expected 429 items\nnpm ERR! code 1\n' > "$T/q3"
 check "quota table: both Codex lines hit, a test failure does not" 'provider_quota codex "$T/q1" && provider_quota codex "$T/q2" && ! provider_quota codex "$T/q3" && ! provider_quota codex "$T/missing"'
 
+# the real lines from Codex CLI 0.179.0 (written twice, typographic apostrophe, 2-5 lines from the end), verbatim
+R1='ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 22nd, 2026 12:21 AM.'
+R2='ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 7:32 PM.'
+{ echo some output; printf "$R1\n$R1\n"; echo tokens used; } > "$T/real1"; { echo some output; printf "$R2\n$R2\n"; echo tokens used; } > "$T/real2"
+check "real Codex lines (typographic apostrophe, doubled, with trailing output): both hit, end time read" 'provider_quota codex "$T/real1" && provider_quota codex "$T/real2" && [ "$(TZ=UTC provider_reset_epoch "$T/real1")" = 1797898860 ] && [ "$(PROVIDER_NOW=1797800000 TZ=UTC provider_reset_epoch "$T/real2")" -gt 1797800000 ]'
+
 # the clock formats
 E1="$(TZ=UTC provider_parse_clock 'Dec 22nd, 2026 12:21 AM.')"
 check "clock: date and time (UTC host)" '[ "$E1" = 1797898860 ]'

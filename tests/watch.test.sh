@@ -478,6 +478,10 @@ prepo p13 "[$(iss 1 '' | sed 's/,$//')]"
 pc p13 1 <<< "[$(cm 11 conwad-lab $((9*D)) "$WAITFAR")$(cm 12 conwad-lab 1800 "$ORDER" | sed 's/,$//')]"
 run o/p13
 check "poller-down: a wait cannot be longer than 8 days (AC1)" 'has "^o/p13	poller-down"'
+prepo p16 "[$(iss 1 '' | sed 's/,$//')]"
+pc p16 1 <<< "[$(cm 11 conwad-lab $((7*D)) "$WAITFAR")$(cm 12 conwad-lab 1800 "$ORDER" | sed 's/,$//')]"
+run o/p16
+check "poller-down: a wait made 7 days ago still covers the order, no alarm (AC1)" '! has "^o/p16	poller-down"'
 prepo p14 "[$(iss 1 '' | sed 's/,$//')]"
 pc p14 1 <<< "[$(cm 11 conwad-lab 5000 "$WAITOK")$(cm 12 conwad-lab 4000 "$WAITOLD")$(cm 13 conwad-lab 1800 "$ORDER" | sed 's/,$//')]"
 run o/p14
