@@ -15,7 +15,7 @@ NOW=1797800000; export PROVIDER_NOW=$NOW
 # the alert command appends its message to a file; sleep is faked and counted (no real waiting)
 cat > "$T/alert" <<'A'
 #!/usr/bin/env bash
-echo "$1" >> "$ST/alerts"
+echo "$1|$2" >> "$ST/alerts"
 A
 chmod +x "$T/alert"; export ST="$T/st"
 export PROVIDER_ALERT_CMD="$T/alert"
@@ -46,6 +46,12 @@ check "hold on a provider that is not cooling: returns at once, no sleep, no new
 rm -rf "$WORK_DIR"/.provider-*; : > "$ST/alerts"; : > "$sleeps"
 provider_hit codex "$T/q"; PROVIDER_WAIT_POLL=100 provider_hold codex 150; rc=$?
 check "hold with MAX: returns 1 while still cooling, and the next call goes on" '[ "$rc" = 1 ] && provider_cooling codex && provider_hold codex && ! provider_cooling codex'
+rm -rf "$WORK_DIR"/.provider-*; PROVIDER_NOW=$NOW; : > "$sleeps"; provider_hit codex "$T/q"; PROVIDER_WAIT_POLL=100 provider_hold codex 150
+check "hold with MAX never sleeps past MAX (100 + 50, not 100 + 100)" '[ "$(tr "\n" " " < $sleeps)" = "100 50 " ]'
+PROVIDER_NOW=$NOW
+# a second hit while it is already cooling is the same fact: no new cooldown, no doubling, no second alert
+rm -rf "$WORK_DIR"/.provider-*; : > "$ST/alerts"; provider_hit codex "$T/q"; e1="$(provider_end codex)"; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit.\n' > "$T/qnoend"; provider_hit codex "$T/qnoend"
+check "a second hit while cooling: the named end time stands (no shorter fallback), one alert, history counts one hit" '[ "$(provider_end codex)" = "$e1" ] && [ "$(wc -l < $ST/alerts | tr -d " ")" = 1 ] && [ "$(cut -d" " -f1 $WORK_DIR/.provider-hist.codex)" = 1 ]'
 
 # a second quota hit with a new end time alerts again; an old hit does not
 : > "$ST/alerts"; PROVIDER_NOW=$(( NOW + 5000 )); printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 21, 2026 3:00 AM.\n' > "$T/q2"

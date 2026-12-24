@@ -6,8 +6,9 @@ slug=$(basename "$(dirname "$2")")
 # pause (Conny 2026-12-21, weekly quota): state/paused.<repo> present = no new work for any role there. A run already going is left alone.
 [ -e "$HOME/agent-team-builds/local/state/paused.$slug" ] && exit 0
 B=.claude/skills/agent-team/bin
-err=$(mktemp); rows=$("$B/status" --tsv 2>"$err"); w=$(grep -c '^warning' "$err"); rm -f "$err"
-[ "$w" = 0 ] || exit 2
+err=$(mktemp); rows=$("$B/status" --tsv 2>"$err"); sr=$?; w=$(grep -c '^warning' "$err"); rm -f "$err"
+# a failing status is an unreadable board, also without a warning line (else the board reads as idle)
+[ "$w" = 0 ] && [ "$sr" = 0 ] || exit 2
 heads() { while IFS=$'\t' read -r id rest; do [ -n "$id" ] && git for-each-ref --format='%(refname:short) %(objectname)' "refs/remotes/origin/feat/$id-*"; done; }
 if [ "$role" = po ]; then
   pw=$("$B/po-wait" 0 1 2>/dev/null); rc=$?

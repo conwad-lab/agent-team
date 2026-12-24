@@ -8,9 +8,8 @@ export AGENT_TEAM_CODEX_FLAGS="${AGENT_TEAM_CODEX_FLAGS:---sandbox danger-full-a
 [ -z "${LOOP_GIT_NAME:-}" ] || export GIT_AUTHOR_NAME="$LOOP_GIT_NAME" GIT_COMMITTER_NAME="$LOOP_GIT_NAME"
 [ -z "${LOOP_GIT_EMAIL:-}" ] || export GIT_AUTHOR_EMAIL="$LOOP_GIT_EMAIL" GIT_COMMITTER_EMAIL="$LOOP_GIT_EMAIL"
 cd "$clone" || exit 1
-LAUNCH="$L/bin/role-codex.sh $role"
 # helpers for the tests: LOOP_SLEEP replaces sleep, LOOP_MAX_ITER ends the loop after that many rounds (both unset = as before)
-nap() { ${LOOP_SLEEP:-sleep} "$@"; }
+nap() { "${LOOP_SLEEP:-sleep}" "$@"; }
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
 # Codex quota (story AC2, team/CODEX-CLI.md § Local loops): the cooldown is the poller's own state (same WORK_DIR), so a quota
 # hit by either stops both. Without bin/provider-local in the clone's rulebook (an older pin) the loop works as before.
@@ -18,7 +17,7 @@ PL="$clone/.claude/skills/agent-team/bin/provider-local"; Q=0
 if [ -r "$PL" ]; then
   WORK_DIR="${PROVIDER_WORK_DIR:-$( . "$HOME/.config/agent-team/codex-cli.env" 2>/dev/null; printf '%s' "${WORK_DIR:-}" )}"
   [ -n "$WORK_DIR" ] || WORK_DIR="$L/state"; export WORK_DIR; mkdir -p "$WORK_DIR"
-  PROVIDER_ALERT_CMD="${PROVIDER_ALERT_CMD:-$L/bin/alarm.sh Agent-team}"; export PROVIDER_ALERT_CMD LOOP_NAME="$name"
+  PROVIDER_ALERT_CMD="${PROVIDER_ALERT_CMD:-$L/bin/alarm.sh}"; export PROVIDER_ALERT_CMD LOOP_NAME="$name"
   # shellcheck disable=SC1090
   . "$PL" && Q=1
 fi
@@ -50,16 +49,20 @@ while :; do
   # Codex's quota is spent (a run of ours or the poller's found it): no start, no model, the shell waits. Every role waits;
   # the Coder does not hand its story to the poller (story AF).
   if [ "$Q" = 1 ] && provider_cooling codex; then
-    echo "$(date -u +%FT%TZ) codex quota spent until $(provider_iso "$(provider_end codex)"): no start, waiting without a model" >> "$L/logs/$name.log"
+    qe=$(provider_end codex || true)
+    echo "$(date -u +%FT%TZ) codex quota spent${qe:+ until $(provider_iso "$qe")}: no start, waiting without a model" >> "$L/logs/$name.log"
     touch "$L/logs/$name.log"; provider_hold codex 600 || true; continue
   fi
   idle=""
   date -u +%FT%TZ > "$L/state/$name.started"
   echo "$(date -u +%FT%TZ) start $role" >> "$L/logs/$name.log"
+  t0=$(date +%s)
   touch "$L/state/$name.runmark"; c0=$(pgrep -f "codex exec" | wc -l | tr -d " ")
   off=$(wc -c < "$L/logs/$name.log" 2>/dev/null | tr -d " "); off=${off:-0}
-  $LAUNCH >> "$L/logs/$name.log" 2>&1
+  "$L/bin/role-codex.sh" "$role" >> "$L/logs/$name.log" 2>&1
   rc=$?
+  # a run that finished clears the cooldown and the hit history, unless a hit was recorded after it started
+  if [ "$Q" = 1 ] && [ "$rc" -eq 0 ]; then provider_ok codex "$t0"; fi
   # a failed run whose own output says the quota is spent starts the cooldown and the one alert
   if [ "$Q" = 1 ] && [ "$rc" -ne 0 ]; then
     tail -c +$((off+1)) "$L/logs/$name.log" > "$L/state/$name.lastrun" 2>/dev/null

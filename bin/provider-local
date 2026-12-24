@@ -5,7 +5,8 @@
 # sourcing it changes nothing.
 #
 # Needs WORK_DIR (the cooldown and alert files; the same directory the poller uses for the same provider).
-# PROVIDER_ALERT_CMD: a command that takes one message as its argument (the loops' ntfy sender); unset = no alert.
+# PROVIDER_ALERT_CMD: one executable called as `CMD TITLE MESSAGE` (the loops' alarm.sh; PROVIDER_ALERT_TITLE, default
+# Agent-team); unset = no alert.
 # PROVIDER_WAIT_POLL: seconds between checks while waiting (default 300). PROVIDER_SLEEP: the sleep command (tests).
 # Bash 3.2 compatible (macOS /bin/bash).
 
@@ -20,7 +21,8 @@ provider_alert_mark() { echo "$WORK_DIR/.provider-alert.$1.$2-$3"; }
 # provider_alert NAME KIND END MESSAGE: send MESSAGE if this loop is the first to see KIND at END
 provider_alert() {
   mkdir "$(provider_alert_mark "$1" "$2" "$3")" 2>/dev/null || return 0
-  if [ -n "${PROVIDER_ALERT_CMD:-}" ]; then $PROVIDER_ALERT_CMD "$4" >/dev/null 2>&1 || true; fi
+  # one executable (a path may hold blanks), called with the title and the message
+  if [ -n "${PROVIDER_ALERT_CMD:-}" ]; then "$PROVIDER_ALERT_CMD" "${PROVIDER_ALERT_TITLE:-Agent-team}" "$4" >/dev/null 2>&1 || true; fi
   return 0
 }
 
@@ -42,7 +44,10 @@ provider_notify_back() {
 provider_hit() {
   local end
   provider_quota "$1" "$2" || return 1
-  end="$(provider_cool "$1" "$2")" || end=""
+  # already cooling (another loop or the poller hit it first, maybe a second ago): the same fact, not a new hit. Cooling again
+  # would count it as a hit in a row (60, 120, 240 min) and a fallback could shorten a stop the output named.
+  end="$(provider_end "$1" || true)"
+  [[ "$end" =~ ^[0-9]+$ ]] || end="$(provider_cool "$1" "$2")" || end=""
   [[ "$end" =~ ^[0-9]+$ ]] || end="$(provider_end "$1" || true)"
   [[ "$end" =~ ^[0-9]+$ ]] || return 0
   provider_alert "$1" out "$end" "$1: quota spent, waiting without a model until $(provider_iso "$end") (${LOOP_NAME:-local loop})"
@@ -59,6 +64,8 @@ provider_hold() {
     if [ -n "${2:-}" ] && [ "$waited" -ge "$2" ]; then return 1; fi
     left=$(( e - $(provider_now) )); [ "$left" -gt 0 ] || break
     [ "$left" -le "$poll" ] || left="$poll"
+    # never past MAX: the last nap is cut to what is left of it
+    if [ -n "${2:-}" ] && [ $(( $2 - waited )) -lt "$left" ]; then left=$(( $2 - waited )); fi
     "$sl" "$left"; waited=$(( waited + left ))
     [ -z "${PROVIDER_NOW:-}" ] || PROVIDER_NOW=$(( PROVIDER_NOW + left ))   # tests with a fixed clock: time passes while it sleeps
   done

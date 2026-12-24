@@ -19,12 +19,13 @@ printf 'title: "Add a thing"\n' > "$CL/.team/backlog/012-add-thing.md"
 printf 'codex-model: sol - s\n## Work order\n\nGoal: g\nProof: t.sh - bash t.sh\n\n## Risks\nn\n' > "$CL/.team/plans/012-add-thing.md"
 export PROVIDER_WORK_DIR="$T/work"; mkdir -p "$PROVIDER_WORK_DIR"
 printf '#!/bin/bash\nprintf "012\\tplanned\\n"\n' > "$L/bin/gate.sh"
-printf '#!/bin/bash\necho 0\n' > "$L/bin/tokens-today.py"
+printf 'print(0)\n' > "$L/bin/tokens-today.py"
 printf '#!/bin/bash\necho "$*" >> "%s/alarms"\n' "$T" > "$L/bin/alarm.sh"
+D2="$(date -d '+2 days' '+%b %d, %Y' 2>/dev/null || date -v+2d '+%b %d, %Y')"   # a named reset time inside the 8 day limit
 cat > "$L/bin/role-codex.sh" <<R
 #!/bin/bash
 echo ran >> "$T/runs"
-if [ -f "$T/quota" ]; then printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 20, 2099 9:00 PM.\n'; exit 1; fi
+if [ -f "$T/quota" ]; then printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at $D2 11:59 PM.\n'; exit 1; fi
 exit 0
 R
 cat > "$T/gh" <<'G'
@@ -45,7 +46,7 @@ runs() { [ -f "$T/runs" ] && wc -l < "$T/runs" | tr -d ' ' || echo 0; }
 
 # a run that fails with the quota line: cooled down, one alert, and the next round does not start Codex again
 reset; touch "$T/quota"; loop coder
-check "a quota run: one run, cooling to the named time, one alert" '[ "$(runs)" = 1 ] && [ -f $PROVIDER_WORK_DIR/.provider-out.codex ] && [ "$(wc -l < $T/alarms | tr -d " ")" = 1 ] && grep -q "quota spent" $T/alarms'
+check "a quota run: one run, cooling to the named time (two days out, not the 60-minute fallback), one alert" '[ "$(runs)" = 1 ] && [ "$(cat $PROVIDER_WORK_DIR/.provider-out.codex)" -gt $(( $(date +%s) + 86400 )) ] && [ "$(wc -l < $T/alarms | tr -d " ")" = 1 ] && grep -q "quota spent" $T/alarms'
 rm -f "$L/state/coder.noop"; loop coder   # a later round (the 30-minute no-change rule is not what is tested here)
 check "the next round: no second start, waits without a model" '[ "$(runs)" = 1 ] && [ -s $T/naps ] && grep -q "no start, waiting without a model" $L/logs/coder.log'
 
@@ -57,6 +58,14 @@ check "the Reviewer while cooling: waits, no start" '[ "$(runs)" = 0 ] && [ ! -f
 # the cooldown ends: the loop starts Codex again and sends one "back" alert
 reset; echo $(( $(date +%s) - 5 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"; mkdir "$PROVIDER_WORK_DIR/.provider-alert.codex.out-1"; loop coder
 check "back after the cooldown: Codex is started, one 'back' alert" '[ "$(runs)" = 1 ] && [ "$(grep -c "quota is back" $T/alarms)" = 1 ]'
+
+# the daily token cap still stops a start, as before
+reset; echo 100 > "$L/state/daily-token-cap"; printf 'print(5000)\n' > "$L/bin/tokens-today.py"; loop coder
+check "the daily cap: no start, one cap alarm (unchanged by the quota code)" '[ "$(runs)" = 0 ] && [ "$(wc -l < $T/alarms | tr -d " ")" = 1 ] && grep -q "dygnstaket" $T/alarms'
+printf 'print(0)\n' > "$L/bin/tokens-today.py"
+# a successful run clears an old cooldown history
+reset; echo "3 $(( $(date +%s) - 100 ))" > "$PROVIDER_WORK_DIR/.provider-hist.codex"; loop coder
+check "a run that finished clears the hit history" '[ "$(runs)" = 1 ] && [ ! -f $PROVIDER_WORK_DIR/.provider-hist.codex ]'
 
 # not cooling and no quota: the loop runs as before
 reset; loop coder
