@@ -223,6 +223,10 @@ check "own dir, new: a directory not there yet is resolved from its nearest pare
 for bad in "$OH/Library/new" "$T/l-lib/new/agy" "$OH/x/../.gemini/new" "$OH/.codex/new" "$OH/library/new" "$OH/.GEMINI" "$OH/.config/new/../../Library" "$OH/.config/new/./agy" "$T/l-gone/agy"; do
   check "own dir, new: '${bad#$T/}' is refused" '! own "$bad" new > "$T/own.out" && [ ! -s "$T/own.out" ]'
 done
+mkdir -p "$OH/.ssh" "$OH/.claude/x"
+for bad in "$OH/.ssh" "$OH/.claude/x" "$OH/.config" "$OH/.config/agent-team" "$OH/x/../.config/agent-team/"; do
+  check "own dir: '${bad#$T/}' is refused" '! own "$bad" > "$T/own.out" && [ ! -s "$T/own.out" ]'
+done
 check "own dir: no error under errexit and pipefail for a good path, and a missing HOME refuses" '(set -euo pipefail; x="$(own "$T/elsewhere")"; [ -n "$x" ]) && ! HOME="$T/no-home" provider_own_dir "$T/elsewhere" >/dev/null'
 unset PROVIDER_NOW
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

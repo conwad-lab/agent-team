@@ -4,7 +4,8 @@
 # Run: bash tests/codex-cli.test.sh
 set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+# the real path: on macOS mktemp gives /var/folders/..., a link to /private/var, and the poller resolves what it mounts
+T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"' EXIT
 fail=0; n=0
 ok()  { n=$((n+1)); echo "ok $n - $1"; }
 nok() { n=$((n+1)); fail=1; echo "not ok $n - $1"; }
@@ -104,6 +105,7 @@ case "$mode" in
   netregistry) echo hi > hello.txt; printf 'Hinder: the plan does not specify which registry to publish to\n' > "$last" ;;
   netmixed) echo hi > hello.txt; printf 'Hinder: npm ci needs network; the plan does not say which file holds the config\n' > "$last" ;;
   token)    echo "t=$FAKE_TOKEN" > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
+  lockfile) printf '      "integrity": "sha512-Zk3b1//0abcdefghijklmnopqrstuvwxyzABCDEFGH+x/y9w==",\n  "token_uri": "https://oauth2.googleapis.com/token"\n' > hello.txt; printf 'saw sha512-Zk3b1//0abcdefghijklmnopqrstuvwxyzABCDEFGH\n\nHinder: inga\n' > "$last" ;;
   github)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/x.yml; printf 'Hinder: inga\n' > "$last" ;;
   listed)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/ci.yml; printf 'Hinder: inga\n' > "$last" ;;
   redtoken) echo "t=$FAKE_TOKEN" > other.txt; printf 'Hinder: inga\n' > "$last" ;;
@@ -990,6 +992,7 @@ case "$(cat "$ST/agymode" 2>/dev/null || echo ok)" in
   leakmsg) echo hi > hello.txt; printf '{"status":"SUCCESS","response":"saw rt-0123456789abcdefXYZ and bare-0123456789abcdefXYZ and ya29.A0abcdefghijklmnopqrstuvwxyz\\n\\nHinder: inga"}\n' ;;
   leakfile) cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
   leakjson) echo "x rt-0123456789abcdefXYZ y" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
+  leakquoted) echo '{"refresh_token":"1//0abcdefghijklmnopqrstuvwxyz"}' > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
   leakshape) echo "t=1//0abcdefghijklmnopqrstuvwxyz" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
 esac
 A
@@ -1100,16 +1103,20 @@ check "dry-run --container with agy listed: prints agy's docker line too, asks n
 # agy's Google sign-in never leaves the host (#98, Gemini S2): out of the PR text by value and by shape, and a diff
 # that holds it is stopped by the push guard
 AGYL="$T/agy-leak"; mkdir -p "$AGYL/antigravity-cli"; echo 'bare-0123456789abcdefXYZ' > "$AGYL/antigravity-cli/antigravity-oauth-token"
-echo '{"client":"x","refresh_token": "rt-0123456789abcdefXYZ","scope":"https://www.googleapis.com/auth/cloud-platform"}' > "$AGYL/creds.json"
+echo '{"client":"x","token_uri":"https://oauth2.googleapis.com/token","refresh_token": "rt-0123456789abcdefXYZ","scope":"https://www.googleapis.com/auth/cloud-platform"}' > "$AGYL/creds.json"
 reset quota; echo leakmsg > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
 check "agy's sign-in in its last message: the PR text holds neither the values nor a Google token by shape" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ "$(jq -r .body $ST/pr_new_77.json | grep -o "\[redacted\]" | count)" = 3 ] && ! jq -r .body $ST/pr_new_77.json | grep -q -e "rt-0123" -e "bare-0123" -e "ya29"'
-for m in leakfile leakjson leakshape; do
+for m in leakfile leakjson leakshape leakquoted; do
   reset quota; echo $m > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
   check "agy's sign-in in a built file ($m): bounced by the guard, no push" 'last_comment | grep -q "^Reason: guard: the diff contains agy.s Google sign-in" && ! remote_has feat/001-x && ! grep -rq -e "rt-0123" -e "bare-0123" $ST/comments_5.json'
 done
 reset quota; echo ok > "$ST/agymode"; echo "see https://www.googleapis.com/auth/cloud-platform" > "$T/scope.txt"
 BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
 check "a plain build with that sign-in is not stopped: only token values count, not every long string in AGY_HOME" 'last_comment | head -1 | grep -qx "codex-cli: done" && remote_has feat/001-x'
+# the guard for Google's sign-in does not stop a plain Codex build (#98 round 2, S1): `1//` inside base64 (an integrity
+# line) is no refresh token, and an address under a key named like a token (token_uri) is no secret
+reset lockfile; AGY_HOME="$AGYL" tick
+check "AGY_HOME set, agy off, Codex writes an integrity line with 1// in its base64 and the token_uri address: pushed, nothing redacted" 'last_comment | head -1 | grep -qx "codex-cli: done" && remote_has feat/001-x && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -q "Zk3b1//0abc" && jq -r .body $ST/pr_new_77.json | grep -q "sha512-Zk3b1//0abcdefghijklmnopqrstuvwxyzABCDEFGH" && ! jq -r .body $ST/pr_new_77.json | grep -qF "[redacted]"'
 # the mark follows the work that is kept (#98, Gemini M4): agy stopped on its quota is reset, Codex's build is Codex's
 reset ok; echo quota > "$ST/agymode"; BUILD_PROVIDERS="agy codex" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
 check "agy first and out of quota, Codex builds: no Built-by: agy on the commit or in the PR text" 'last_comment | head -1 | grep -qx "codex-cli: done" && grep -q "^agy " $ST/agy_calls && ! git --git-dir="$REMOTE/o/r.git" log --format=%B feat/001-x | grep -q "^Built-by:" && ! jq -r .body $ST/pr_new_77.json | grep -q "^Built-by:" && ! git --git-dir="$REMOTE/o/r.git" show feat/001-x:agyjunk.txt >/dev/null 2>&1'

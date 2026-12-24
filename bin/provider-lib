@@ -150,7 +150,8 @@ provider_usage_left() {
 # when it may not, or when it cannot be resolved. The path is resolved first (cd, pwd -P), so a symlink, a doubled
 # slash and a `..` are judged by where they lead, and the caller copies and mounts the path printed here, never the
 # text it was given. Refused: a relative path, `/`, the home folder or a parent of it, and anything that is, or lies
-# under, the host's own ~/Library (the Keychains), ~/.gemini or ~/.codex. Two paths are the same when they are one
+# under, the host's own ~/Library (the Keychains), ~/.gemini, ~/.codex, ~/.ssh, ~/.claude, ~/.gnupg or ~/.aws, and
+# ~/.config and ~/.config/agent-team themselves. Two paths are the same when they are one
 # directory (-ef, which also holds on a case-insensitive disk) or differ only in case. With `new` DIR need not be
 # there yet: its nearest existing parent is resolved and the rest, plain names only, is put back on.
 provider__same() {
@@ -183,9 +184,12 @@ provider_own_dir() {
     if [ "$p" = / ]; then break; fi
     p="${p%/*}"; [ -n "$p" ] || p=/
   done
+  for x in .config .config/agent-team; do                        # these hold it, but are not it
+    if provider__same "$r" "$h/$x"; then return 1; fi
+  done
   p="$r"
   while [ "$p" != / ]; do                                        # the host's own, or anything under it
-    for x in Library .gemini .codex; do
+    for x in Library .gemini .codex .ssh .claude .gnupg .aws; do
       if provider__same "$p" "$h/$x"; then return 1; fi
     done
     p="${p%/*}"; [ -n "$p" ] || p=/

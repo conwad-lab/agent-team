@@ -226,11 +226,16 @@ agy_secrets() {
   local d
   for d in "$AGY_HOME" "${RUN_DIR:+$RUN_DIR/agy-home}"; do
     if [ -z "$d" ] || [ ! -d "$d" ]; then continue; fi
-    { grep -rhoaiE '"[a-z_]*(token|secret)[a-z_]*"[[:space:]]*:[[:space:]]*"[^"]{16,}"' "$d" 2>/dev/null | sed -E 's/^.*:[[:space:]]*"//; s/"$//' || true; }
+    # a value that is an address (token_uri) is public, not a secret
+    { grep -rhoaiE '"[a-z_]*(token|secret)[a-z_]*"[[:space:]]*:[[:space:]]*"[^"]{16,}"' "$d" 2>/dev/null | sed -E 's/^.*:[[:space:]]*"//; s/"$//' | grep -viE '^https?:' || true; }
     { find "$d" -type f -iname '*token*' -size -64k -exec grep -haxE '[^[:space:]]{16,}' {} + 2>/dev/null || true; }
   done | sort -u
 }
-AGY_SHAPES='ya29\.[A-Za-z0-9._-]{20,}|1//[A-Za-z0-9_-]{20,}'   # Google's access and refresh tokens by shape
+# Google's access and refresh tokens by shape. A refresh token starts `1//`; the same three characters stand inside
+# base64 all the time (an integrity line in package-lock.json), so it counts only where the character before it is not
+# one of base64's or a word's
+AGY_SHAPE_ACCESS='ya29\.[A-Za-z0-9._-]{20,}'
+AGY_SHAPE_REFRESH='(^|[^A-Za-z0-9+/_-])1//[A-Za-z0-9_-]{20,}'
 box_agy_args() { # box_agy_args [INSTALL_CMD] [NAME]: agy's run on $RUN_DIR/tree; the prompt comes on stdin
   local w
   box_args "${2:-$BOX_NAME}" "$RUN_DIR/tree"
@@ -403,7 +408,7 @@ redact() { # redact TEXT: the token, anything shaped like a GitHub token and agy
   if [ -n "$AGY_HOME" ]; then
     while IFS= read -r g; do [ -z "$g" ] || t="${t//"$g"/[redacted]}"; done < <(agy_secrets)
   fi
-  printf '%s' "$t" | sed -E "s#github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|$AGY_SHAPES#[redacted]#g"
+  printf '%s' "$t" | sed -E -e "s#github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|$AGY_SHAPE_ACCESS#[redacted]#g" -e "s#$AGY_SHAPE_REFRESH#\\1[redacted]#g"
 }
 post() { # post REPO ISSUE BODY -> prints the new comment id
   [ "$DRY" = 1 ] && { log "dry-run: would comment on $1#$2: $(printf '%s' "$3" | head -1)"; echo 0; return 0; }
@@ -1114,29 +1119,31 @@ listed() { # listed PATH: the plan's Files names it, or a folder above it
 # leaves LINK: 0 when the symlink at repo path LINK, followed through HEAD's tree (other links on the way too), is
 # absolute, climbs out of the repo's root, or does not settle within 40 hops (a cycle)
 leaves() {
-  local hops=0 part p mode t i n old_ifs="$IFS"
-  local -a stack queue rest
-  set -f; IFS=/
-  stack=($(dirname "$1")); queue=($(git -C "$WT" cat-file blob "HEAD:$1"))
-  case "$(git -C "$WT" cat-file blob "HEAD:$1")" in /*) IFS="$old_ifs"; set +f; return 0 ;; esac
-  [ "${stack[0]:-}" != . ] || stack=()
-  while [ "${#queue[@]}" -gt 0 ]; do
-    part="${queue[0]}"; queue=("${queue[@]:1}")
+  # no IFS change and no array: under IFS=/ bash 3.2 (macOS) joins `("${queue[@]:1}")` into one element, and a link
+  # such as d/up -> ../../x was then let through. The path still to walk is a string, cut at its first slash.
+  local hops=0 part mode t cur todo
+  t="$(git -C "$WT" cat-file blob "HEAD:$1")"
+  case "$t" in /*) return 0 ;; esac
+  cur="$(dirname "$1")"; [ "$cur" != . ] || cur=""               # where we stand in the repo; empty is its root
+  todo="$t"
+  while [ -n "$todo" ]; do
+    part="${todo%%/*}"
+    case "$todo" in */*) todo="${todo#*/}" ;; *) todo="" ;; esac
     case "$part" in
       ""|.) continue ;;
-      ..) n="${#stack[@]}"; if [ "$n" = 0 ]; then IFS="$old_ifs"; set +f; return 0; fi; unset "stack[$((n - 1))]"; stack=(${stack[@]+"${stack[@]}"}); continue ;;
+      ..) [ -n "$cur" ] || return 0
+          case "$cur" in */*) cur="${cur%/*}" ;; *) cur="" ;; esac
+          continue ;;
     esac
-    stack=(${stack[@]+"${stack[@]}"} "$part")
-    p="${stack[*]}"
-    mode="$(IFS="$old_ifs"; git -C "$WT" ls-tree HEAD -- "$p" | awk '{print $1; exit}')"
+    cur="${cur:+$cur/}$part"
+    mode="$(git -C "$WT" ls-tree HEAD -- "$cur" | awk '{print $1; exit}')"
     [ "$mode" = 120000 ] || continue
-    hops=$((hops + 1)); t="$(git -C "$WT" cat-file blob "HEAD:$p")"
-    case "$t" in /*) hops=99 ;; esac
-    if [ "$hops" -gt 40 ]; then IFS="$old_ifs"; set +f; return 0; fi
-    n="${#stack[@]}"; unset "stack[$((n - 1))]"; stack=(${stack[@]+"${stack[@]}"})
-    rest=($t); queue=(${rest[@]+"${rest[@]}"} ${queue[@]+"${queue[@]}"})
+    hops=$((hops + 1)); t="$(git -C "$WT" cat-file blob "HEAD:$cur")"
+    case "$t" in /*) return 0 ;; esac
+    [ "$hops" -le 40 ] || return 0
+    case "$cur" in */*) cur="${cur%/*}" ;; *) cur="" ;; esac
+    todo="$t${todo:+/$todo}"
   done
-  IFS="$old_ifs"; set +f
   return 1
 }
 # links_out: the first symlink this run added or changed whose target leaves the repo
@@ -1166,7 +1173,7 @@ guard_ok() {
   fi
   if [ -n "$AGY_HOME" ]; then
     agy_secrets > "$DIFF.agy" || { GUARD_REASON="guard: could not read agy's sign-in to scan for"; return 1; }
-    if { [ -s "$DIFF.agy" ] && grep -aqF -f "$DIFF.agy" "$DIFF"; } || grep -aqE "$AGY_SHAPES" "$DIFF"; then
+    if { [ -s "$DIFF.agy" ] && grep -aqF -f "$DIFF.agy" "$DIFF"; } || grep -aqE "$AGY_SHAPE_ACCESS|$AGY_SHAPE_REFRESH" "$DIFF"; then
       rm -f "$DIFF.agy"; GUARD_REASON="guard: the diff contains agy's Google sign-in"; return 1
     fi
     rm -f "$DIFF.agy"

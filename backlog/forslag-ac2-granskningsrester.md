@@ -14,7 +14,7 @@ Rader för **Förslag**. Går inte till Kö utan Connys ja ([R1]). N5 (larmmark�
 ## Rester från AF1 (#98, review 6500617377)
 
 - **N3: läs `agy usage --json` i stället för texten.** Googles CLI-referens listar flaggan, och fält är stadigare än att leta efter "remaining" i text. Avgörs när provet på minin har visat vad installerad version faktiskt skriver ut. Ligger i `bin/provider-lib` (`provider_usage_left`) och `bin/codex-cli-poll` (`agy_usage_read`). Liten, S.
-- **Röda tester på macOS som fanns före AF1** (minin, bash 3.2, mätt på main och på #98 @ b5da707). `tests/codex-cli.test.sh` 170, 172 och 201 jämförde `wc -l` som text, och BSD `wc` fyller ut med blanksteg; de är rättade i AF1 tillsammans med det nya 219 (samma orsak). Kvar och outredda: 173 ("install then Codex in one container"), 178 och 180 (symlänkar ut ur repot) samt 143 ("stall beside a busy run", ibland röd, tidsberoende). Förslag: kör dem på minin med `bash -x` och rätta orsaken, inte testet. Liten till medel.
+- **Tidsberoende test på macOS:** `tests/codex-cli.test.sh` 143 ("stall beside a busy run") är ibland rött på minin. Outrett. De övriga som var röda där före AF1 är rättade i AF1: 170, 172, 201 (`wc -l` jämfört som text), 173 (tempmappen jämfördes oupplöst, `/var` mot `/private/var`) samt 178 och 180, som var ett verkligt fel i `leaves()` under bash 3.2. Liten, S.
 
 ## Rester från Geminis läsning av #98 @ b5da707 (prövade mot koden, inte rättade i AF1)
 
