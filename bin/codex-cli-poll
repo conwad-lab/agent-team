@@ -748,7 +748,8 @@ run_provider() { # NAME: runs the build with that provider; sets CRC, KILLED and
       NOT_QUOTA=0
       run_codex_once "$RUN_PROMPT" "$RUN_NAME"
       # 97 is the container's own "install failed" status: a 429 from npm there is not Codex's quota
-      if [ "$BOX" = 1 ] && [ "$CRC" = 97 ]; then NOT_QUOTA=1; fi ;;
+      # (the same test read_result uses: the install command ran and Codex never wrote its last message)
+      if [ "$BOX" = 1 ] && [ "$CRC" = 97 ] && [ -n "$INSTALL_CMD" ] && [ ! -e "$RUN_DIR/codex-home/last.md" ]; then NOT_QUOTA=1; fi ;;
   esac
 }
 reset_tree() { # the work tree and Codex's last message back at the start of the run

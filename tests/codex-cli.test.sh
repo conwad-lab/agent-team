@@ -485,7 +485,7 @@ check "a stranger's waiting comment does not suppress ours" '[ "$(jq "[.[] | sel
 reset quotatime; tick
 check "quota with a time of day only: waiting, cooling" '[ -f $T/work/.provider-out.codex ] && bodies | grep -q "^codex-cli: waiting, all providers out until 20" && ! bodies | grep -q "^codex-cli: bounced"'
 # the cooldown over: the order is built and the outcome names the provider
-echo 1 > $T/work/.provider-out.codex; echo ok > $ST/mode; tick
+echo 1 > $T/work/.provider-out.codex; echo ok > $ST/mode; PROVIDER_NOW=$(( $(date +%s) + 10 )) tick
 check "back after the cooldown: done, provider named, cooldown and history cleared" 'last_comment | head -1 | grep -qx "codex-cli: done" && last_comment | grep -qx "provider: codex" && ! last_comment | grep -q "^switched from" && [ ! -f $T/work/.provider-out.codex ] && [ ! -f $T/work/.provider-hist.codex ]'
 # a failed run that is not a quota still bounces and cools nothing; a quota phrase in a run that exits 0 is ignored
 reset crash; tick
@@ -497,6 +497,16 @@ check "an empty provider list: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] &
 # an unknown provider in the list stops the poller with its name
 reset ok; BUILD_PROVIDERS="codex nonesuch" tick
 check "unknown provider: exit 2 naming it, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "nonesuch" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
+
+# every provider cooling: the chain engine is not run either (it would lay orders that get no waiting comment)
+rm -rf "$T/bin2"; cp -R "$SKILL/bin" "$T/bin2"; printf '#!/usr/bin/env bash\ntouch "$ST/chain_ran"\n' > "$T/bin2/codex-cli-chain"
+cp "$CONF" "$T/conf.chain"; echo CHAIN=1 >> "$T/conf.chain"
+reset ok; mkdir -p $T/work; echo 1797803600 > $T/work/.provider-out.codex
+PATH="$T/bin:$PATH" CODEX_CLI_ENV="$T/conf.chain" PROVIDER_NOW=1797800000 bash "$T/bin2/codex-cli-poll" > "$T/out" 2> "$T/err"; echo $? > "$T/rc"
+check "all providers cooling: CHAIN=1 does not run the chain engine, no call" '[ "$(cat $T/rc)" = 0 ] && [ ! -e $ST/chain_ran ] && grep -q "is out until" $T/err'
+rm -f $T/work/.provider-out.codex
+PATH="$T/bin:$PATH" CODEX_CLI_ENV="$T/conf.chain" PROVIDER_NOW=1797800000 bash "$T/bin2/codex-cli-poll" > "$T/out" 2> "$T/err"
+check "a provider available: CHAIN=1 runs the chain engine" '[ -e $ST/chain_ran ]'
 
 # 14 dry run posts nothing
 reset ok; tick --dry-run
@@ -846,6 +856,10 @@ tick
 check "container: a failing install is bounced as install failed with its output, Codex never called" 'last_comment | grep -q "^Reason: install failed" && last_comment | grep -q "no registry" && [ ! -e $ST/codex_args ] && ! remote_has feat/001-x'
 
 # Docker down, no sign-in file, a stalled run
+# the container's install failing with a 429 from the registry is an install failure, not Codex's quota (NOT_QUOTA)
+seed_line '- **Install:** `echo "npm ERR! 429 Too Many Requests"; exit 1`'; reset ok; tick
+check "container: an install that fails with a 429 is bounced as install failed, Codex is not cooled" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && last_comment | grep -q "^Reason: install failed" && [ ! -f $T/work/.provider-out.codex ] && ! bodies | grep -q "^codex-cli: waiting"'
+seed_undo
 reset ok; touch "$ST/docker_down"; tick
 check "container: Docker not answering is bounced as container host down, Codex never called" 'last_comment | grep -q "^Reason: container host down" && [ ! -e $ST/codex_args ] && ! runs >/dev/null'
 reset ok; mv "$T/home/.codex/auth.json" "$T/auth.away"; tick; mv "$T/auth.away" "$T/home/.codex/auth.json"

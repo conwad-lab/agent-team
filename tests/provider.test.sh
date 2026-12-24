@@ -109,4 +109,12 @@ check "reset time: a CR line ending and the month Mar" '[ "$(TZ=UTC provider_res
 # the seconds are set explicitly, never the current second
 check "clock: seconds are zero" '[ "$(( $(TZ=UTC provider_parse_clock "Dec 22nd, 2026 12:21 AM") % 60 ))" = 0 ]'
 
+# under pipefail and errexit an output without "try again at" gives no end time and no error
+printf 'You have hit your usage limit.\n' > "$T/noend"
+check "reset time: no 'try again at' under pipefail is empty, not an error" '(set -eo pipefail; [ -z "$(provider_reset_epoch "$T/noend")" ]; provider_cool codex "$T/noend" >/dev/null)'
+provider_ok codex
+# NOT_QUOTA is reset before each call: a mark left by an earlier chain does not hide this run's quota
+FAKE_MODE=quota; calls=""; NOT_QUOTA=1; provider_chain "codex" fake_run fake_reset; rc=$?
+check "chain: NOT_QUOTA from an earlier call is cleared before the next" '[ "$rc" = 1 ] && provider_cooling codex'
+
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi
