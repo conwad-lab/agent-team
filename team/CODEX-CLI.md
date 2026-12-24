@@ -37,6 +37,16 @@ What this does not protect against, said plainly, on a host **without** containe
 - **A fix round** that finds every provider out ends as a bounce that keeps the work, like any other failed round.
 - **Add a provider.** A name in `provider_known`, a row in `provider_quota`, a branch in the poller's `run_provider`, and optionally `provider_precheck_<name>` (returns 1 when the provider is spent before any model call, e.g. `agy usage`).
 
+## Local loops
+
+The role loops on the Mac mini (`bin/local/role-loop.sh`, `bin/local/gate.sh`) source `bin/provider-local`, which sits on `bin/provider-lib` and shares the poller's cooldown files in `WORK_DIR`, so a quota the poller found is a quota for the loops and the other way round.
+
+- **Quota.** After a failed Codex run `provider_hit codex OUTFILE` reads the same `ERROR:` line as the poller and starts the cooldown (a hit while the provider is already cooling is the same fact: nothing new is recorded). Only a failed run counts, as in the poller; a run that finished clears the cooldown and the hit history (`provider_ok`), unless a hit was recorded after it started. The loop then calls `provider_hold codex`: a wait in the shell with no model running, checked every `PROVIDER_WAIT_POLL` seconds (default 300), that returns when the reset time has passed. No role ever waits with a model running.
+- **Alerts.** `PROVIDER_ALERT_CMD` (the loops' ntfy sender, topic read from the environment) gets one message when the quota is spent and one when it is back, for all loops together: each alert is a marker directory in `WORK_DIR`, taken atomically by the first loop that sees the event, so the same end time never alerts twice, however many loops wake at once.
+- **Where it sits.** `bin/local/role-loop.sh` checks right after the daily token cap: Codex cooling means a log line, a touched log, `provider_hold codex 600` and the next round, no start; after a failed run it reads the run's own output with `provider_hit`. The pause file, the cap and the 30-minute rule work as before. Every round also calls `provider_notify_back`, so the "quota is back" alert is sent even when no loop was waiting at that moment. A rulebook pin without `bin/provider-local` makes the loop work as before.
+- **Setup.** The loops read the poller's `WORK_DIR` from `~/.config/agent-team/codex-cli.env` (`PROVIDER_WORK_DIR` overrides), alert through `~/agent-team-builds/local/bin/alarm.sh` called as `alarm.sh Agent-team MESSAGE` (`PROVIDER_ALERT_CMD` overrides the executable, `PROVIDER_ALERT_TITLE` the title) and take the commit identity from `LOOP_GIT_NAME` and `LOOP_GIT_EMAIL` (unset: the clone's own git config).
+- **Every role waits** until Codex is back; the Coder does not hand its story to the poller (story AF decides how, see `backlog/forslag-af-overlamning-coder.md`), and who reviews meanwhile is decided separately.
+
 ## Container
 
 `CODEX_CONTAINER=1` in the host's config (the mini; § Install step 4). The default, `0`, is § Rules as they read.
