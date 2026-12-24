@@ -74,9 +74,48 @@ check "no quota: Codex is started as before" '[ "$(runs)" = 1 ] && [ ! -f $PROVI
 reset; printf '#!/bin/bash\necho ran >> "%s/runs"; echo "build failed"; exit 1\n' "$T" > "$L/bin/role-codex.sh"; loop coder
 check "a failed run that is no quota: no cooldown, no alert" '[ ! -f $PROVIDER_WORK_DIR/.provider-out.codex ] && [ ! -f $T/alarms ]'
 
-# an older rulebook pin without bin/provider-local: the loop works as before
-reset; rm -f "$CL/.claude/skills/agent-team"; mkdir -p "$CL/.claude/skills/agent-team"; cp -R "$SKILL/bin" "$CL/.claude/skills/agent-team/bin"; rm -f "$CL/.claude/skills/agent-team/bin/provider-local"; touch "$T/quota"; printf '#!/bin/bash\necho ran >> "%s/runs"; exit 0\n' "$T" > "$L/bin/role-codex.sh"
-loop coder
-check "no provider-local in the pinned rulebook: Codex starts as before" '[ "$(runs)" -ge 1 ]'
+# where the quota part is read from: the host's own agent-team clone, else the clone's pin, else nowhere (and the log says so).
+# Codex is cooling in every case, so a start means that no quota part was read.
+printf '#!/bin/bash\necho ran >> "%s/runs"; exit 0\n' "$T" > "$L/bin/role-codex.sh"
+OWN="$HOME/agent-team-builds/agent-team"; PIN="$CL/.claude/skills/agent-team"
+book() { rm -rf "$1"; mkdir -p "$1/bin"; cp "$SKILL/bin/provider-lib" "$SKILL/bin/provider-local" "$1/bin/"; }
+cooling() { reset; echo $(( $(date +%s) + 3600 )) > "$PROVIDER_WORK_DIR/.provider-out.codex"; }
+from() { grep -qF "quota stop: on, read from $1" "$L/logs/coder.log"; }
+
+rm -f "$PIN"; mkdir -p "$PIN/bin"   # an older pin: no quota part
+book "$OWN"; cooling; loop coder
+check "an older pin, the host's own clone has the quota part: no start, the log names the clone" '[ "$(runs)" = 0 ] && from "$OWN" && grep -q "no start, waiting without a model" $L/logs/coder.log'
+book "$PIN"; cooling; loop coder
+check "both have it: the host's own clone wins" '[ "$(runs)" = 0 ] && from "$OWN" && ! from "$PIN"'
+rm -rf "$OWN"; cooling; loop coder
+check "no clone of the host's own: the pin is used, the log says both" '[ "$(runs)" = 0 ] && from "$PIN" && grep -qF "not usable in $OWN" $L/logs/coder.log'
+book "$OWN"; rm "$OWN/bin/provider-lib"; cooling; loop coder
+check "half a quota part in the host's own clone: the pin is used" '[ "$(runs)" = 0 ] && from "$PIN"'
+book "$OWN"; echo 'if then' > "$OWN/bin/provider-local"; cooling; loop coder
+check "a broken file in the host's own clone: the pin is used" '[ "$(runs)" = 0 ] && from "$PIN"'
+# a damaged copy never counts as usable: the intact pin is used, and without one the log says OFF, never "on"
+damage() { # KIND: damage the host's own copy
+  book "$OWN"
+  case "$1" in
+    "provider-lib with a conflict marker") { echo '<<<<<<< HEAD'; cat "$SKILL/bin/provider-lib"; } > "$OWN/bin/provider-lib" ;;
+    "provider-lib cut inside a function") head -c 1200 "$SKILL/bin/provider-lib" > "$OWN/bin/provider-lib" ;;
+    "provider-lib cut between two functions") sed '/^provider_cool()/,$d' "$SKILL/bin/provider-lib" > "$OWN/bin/provider-lib" ;;
+    "an empty provider-lib") : > "$OWN/bin/provider-lib" ;;
+    "an empty provider-local") : > "$OWN/bin/provider-local" ;;
+    "provider-local cut between two functions") sed '/^provider_hold()/,$d' "$SKILL/bin/provider-local" > "$OWN/bin/provider-local" ;;
+  esac
+}
+for k in "provider-lib with a conflict marker" "provider-lib cut inside a function" "provider-lib cut between two functions" \
+         "an empty provider-lib" "an empty provider-local" "provider-local cut between two functions"; do
+  damage "$k"; book "$PIN"; cooling; loop coder
+  check "$k, intact pin: the pin is used" '[ "$(runs)" = 0 ] && from "$PIN" && ! from "$OWN"'
+  rm -f "$PIN/bin/provider-lib" "$PIN/bin/provider-local"; cooling; loop coder
+  check "$k, no pin: OFF in the log, never on" '[ "$(runs)" -ge 1 ] && grep -q "quota stop: OFF" $L/logs/coder.log && ! grep -q "quota stop: on" $L/logs/coder.log'
+done
+book "$PIN"
+book "$OWN"; book "$T/my book"; cooling; LOOP_RULEBOOK="$T/my book" loop coder
+check "LOOP_RULEBOOK names another clone (with a blank in its path)" '[ "$(runs)" = 0 ] && from "$T/my book"'
+rm -rf "$OWN" "$PIN/bin/provider-lib" "$PIN/bin/provider-local"; cooling; loop coder
+check "neither has it: Codex starts as before and the log says the quota stop is off" '[ "$(runs)" -ge 1 ] && grep -q "quota stop: OFF" $L/logs/coder.log && grep -qF "not usable in $PIN" $L/logs/coder.log'
 
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

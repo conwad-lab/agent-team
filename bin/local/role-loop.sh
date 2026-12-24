@@ -12,15 +12,33 @@ cd "$clone" || exit 1
 nap() { "${LOOP_SLEEP:-sleep}" "$@"; }
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
 # Codex quota (story AC2, team/CODEX-CLI.md § Local loops): the cooldown is the poller's own state (same WORK_DIR), so a quota
-# hit by either stops both. Without bin/provider-local in the clone's rulebook (an older pin) the loop works as before.
-PL="$clone/.claude/skills/agent-team/bin/provider-local"; Q=0
-if [ -r "$PL" ]; then
-  WORK_DIR="${PROVIDER_WORK_DIR:-$( . "$HOME/.config/agent-team/codex-cli.env" 2>/dev/null; printf '%s' "${WORK_DIR:-}" )}"
-  [ -n "$WORK_DIR" ] || WORK_DIR="$L/state"; export WORK_DIR; mkdir -p "$WORK_DIR"
-  PROVIDER_ALERT_CMD="${PROVIDER_ALERT_CMD:-$L/bin/alarm.sh}"; export PROVIDER_ALERT_CMD LOOP_NAME="$name"
-  # shellcheck disable=SC1090
-  . "$PL" && Q=1
-fi
+# hit by either stops both. The quota part is read from the host's own agent-team clone (LOOP_RULEBOOK), because the role start
+# resets the rulebook in the loop's clone to the repo's pin; that pin is the fallback (story AC3). It is two files, taken from
+# the same place, and only when both parse and hold every function the loop needs: a damaged copy would leave the quota stop off
+# while the log says on. With neither the loop works without a quota stop, and the log says so.
+quota_part_ok() {
+  bash -n "$1/bin/provider-lib" 2>/dev/null && bash -n "$1/bin/provider-local" 2>/dev/null || return 1
+  # in a subshell, so nothing of a copy that fails stays in the loop
+  # shellcheck disable=SC1090,SC1091
+  ( . "$1/bin/provider-local" >/dev/null 2>&1 || exit 1
+    for f in provider_now provider_quota provider_cool provider_cooling provider_end provider_ok provider_iso \
+             provider_alert provider_notify_back provider_hit provider_hold; do
+      [ "$(type -t "$f")" = function ] || exit 1
+    done )
+}
+Q=0
+own="${LOOP_RULEBOOK:-$HOME/agent-team-builds/agent-team}"; pin="$clone/.claude/skills/agent-team"
+for d in "$own" "$pin"; do
+  # shellcheck disable=SC1090,SC1091
+  if quota_part_ok "$d" && . "$d/bin/provider-local"; then
+    WORK_DIR="${PROVIDER_WORK_DIR:-$( . "$HOME/.config/agent-team/codex-cli.env" 2>/dev/null; printf '%s' "${WORK_DIR:-}" )}"
+    [ -n "$WORK_DIR" ] || WORK_DIR="$L/state"; export WORK_DIR; mkdir -p "$WORK_DIR"
+    PROVIDER_ALERT_CMD="${PROVIDER_ALERT_CMD:-$L/bin/alarm.sh}"; export PROVIDER_ALERT_CMD LOOP_NAME="$name"
+    Q=1; echo "$(date -u +%FT%TZ) quota stop: on, read from $d" >> "$L/logs/$name.log"; break
+  fi
+  echo "$(date -u +%FT%TZ) quota stop: bin/provider-lib and bin/provider-local not usable in $d" >> "$L/logs/$name.log"
+done
+[ "$Q" = 1 ] || echo "$(date -u +%FT%TZ) quota stop: OFF, the loop starts Codex also when its quota is spent" >> "$L/logs/$name.log"
 # Conny 2026-12-21: waiting happens here, in the shell. Codex starts only when gate.sh finds work that
 # differs from what the last finished run saw (rows it skips do not restart it). Same work again after 12 h.
 sig="$L/state/$name.sig"; idle=""; it=0
