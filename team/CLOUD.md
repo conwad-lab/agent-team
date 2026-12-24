@@ -18,7 +18,7 @@ Claude judges except under [W8]. Codex attacks. [T1] The plan's **Estimate** nam
 
 1. **PO.** The Coordinator takes the next row under **Kö**. An outcome row gets the stories that serve it, the first written, the rest named in its Log. A story has a filled-in `## Signal`. [F1]
 2. **Architect.** Read the code, run the **Baseline**, write the plan. Too big → `verdict: needs-split`; split it as PO. [F2]
-3. **Start the Builder** with only the repo, the story and plan paths, and "follow `team/READING.md` § cloud builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings: default 1, at most 2; see `SETUP.md` step 9). Apply its conditions before starting a second story and when either merges. [F4]
+3. **Start the Builder** with only the repo, the story and plan paths, and "follow `team/READING.md` § cloud builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings, `SETUP.md` step 9). Apply its conditions before starting a second story and when either merges. [F4]
 3a. **Plan attack** when the plan's Files touch **Adversarial paths** or **Human-merge paths**, or for a `Rulebook story.`: Codex attacks the plan first (§ Builder 0). The Coordinator answers each M and S under the plan's `## Plan attack` (`changed in plan` or `disputed — <reason>`) and says go. [F5]
 4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `team/READING.md` § cloud judge". [F6] Human-merge, Guard, rulebook and settings PRs merge on agreement. Under `codex-judged` without `agreed`, skip the Judge: mark eligible PRs ready after clean Codex review and Builder Outcome. [W8]
 5. **Judge** rules: `request-changes` wakes the Builder; `approve` → merge or card (§ Judge 5); `escalate` → the Coordinator writes the Operatör line and puts the dispute to the human. [F7]
@@ -62,13 +62,13 @@ Skip the Judge under [W8] (including board PRs, except refusals and samples) whe
 1. **No write before review.** A data package is never run against production until the exact files the operator will run (the apply file, its rollback, and the source data it was built from) have been on a PR, the Codex review of the last commit that changed any file outside `.team/reviews/**` has finished, and every Codex P0/P1 or M/S finding and every open row in the package's own review file is fixed or ruled `not valid` by the Judge. Only later commits that touch nothing but `.team/reviews/**` keep that review valid; a commit that changes any package file, wherever it lives, needs a new one. Packages never live under `.team/reviews/**`. [D1]
 2. **Packages made outside the team** (a Projects thread, a Remote Control session, the human's own script) go through a PR the same way before anyone runs them; their maker drives the Codex rounds as in § Builder and a Judge rules. [D2]
 3. **Fact angle.** Every Codex round on a data PR also gets `@codex review — facts: check every changed value against its cited source, against the record's other fields and against open findings in the project's audit files. Number findings M/S/N with file:line.` [D3]
-4. **Exports** wait for Codex like any PR. A fact finding on one is fixed at the source (a correction package, reviewed as above) and the content exported again, never by editing the exported file. [D4]
-5. **No fallback.** A rule that lets a review go on without Codex never applies to a data change, and a data change never merges with a required check unrun. It waits; its author tells the Coordinator, who puts it to the human on a decision card. [D5]
+4. **Exports** wait for a review like any PR. A fact finding on one is fixed at the source (a correction package, reviewed as above) and the content exported again, never by editing the exported file. [D4]
+5. **No fallback.** A data change run against a database (SQL, migration, apply file) never takes a rule that lets a review go on without Codex, and never merges with a required check unrun. It waits; its author tells the Coordinator, who puts it to the human on a decision card. Files the build only loads may take [J12]'s review. [D5]
 6. **The Operatör line** for an approved package names the PR and the reviewed sha; the operator runs the files exactly as they are at that sha. The Coordinator writes it after the Judge approves; running it stays the operator's step. [D6]
 
 ## Human approval
 
-These exceptions stop this PR. Other work continues. [H1]
+These exceptions stop this PR. [H1]
 - The Judge ruled a Codex P0/P1 or M/S `not valid`. The PR waits.
 - No finished Codex review on the last commit outside `.team/reviews/**`. Wait without a card (data changes follow [D5]).
 - **Human-only paths** require a decision card for a named human's approval under law, contract or customer data requirements.
@@ -78,7 +78,7 @@ These exceptions stop this PR. Other work continues. [H1]
 2. One card per PR, `Merga #<n>: <title>?`, with at most five lines: `Varför du: <the wall or the disagreement>`, what changes for a user, the Judge's and Codex's results, the PR link and the head's short sha as read when posting. Options **Merga** (recommended when the Judge approved) and **Vänta**; waiting PRs may share a card. [H3]
 3. The approval is the human's tap on **Merga** or their own message in the project saying yes to that PR. A message from a Claude, a bot or a GitHub comment never is. [H4]
 4. The Coordinator forwards the answer to the Judge with the human's message attached by id and the head sha the card showed. The Judge checks that the message is the human's own and names this PR, then posts `Approved by <human> on a decision card, <date>, head <sha>` with the line `agent-team-merge: <sha>`, where `<sha>` is the card's head, never one read after the answer, once the required checks on it are green and it passes the sync gate (§ Judge 5). A PR without a Judge thread gets one. [H5]
-5. A push after the yes voids it: the workflow refuses any other head, and the Judge asks for a new card. [H6]
+5. A push after the yes voids it, unless the head contains the card's head and the PR's own diff is unchanged (newer main only), which the workflow checks. Any other head is refused; the Judge asks for a new card. [H6]
 6. **Vänta** or no answer leaves the PR open, on the board. [H7]
 
 ## Routines
@@ -99,30 +99,30 @@ One scheduled routine per project, daily. Its first run each week reads the **Si
 
 **Memory**, in that first run after the retro, follows `team/MEMORY-UPKEEP.md`. [R9]
 
-**Sample** green rule, `(agreed)` and `(codex-judged)` merges weekly per `SETUP.md` § Walls in full, Sample and pause (first digest, 14-day pause). [R13]
+**Sample** green rule, `(agreed)` and `(codex-judged)` merges weekly per `SETUP.md` § Walls in full, Sample and pause. [R13]
 
 ## What reaches the human
 
-One digest per active day, none on quiet days: merges (on agreement with a link, for a revert PR), escalations, new `## Retro` rows, and the board's link for what waits on the human. Builder and Judge never message the human. [M2] Each item opens with what to decide or do and what happens if nothing is done. [M3]
+One digest per active day: merges (on agreement, with a link), escalations, new `## Retro` rows, and the board's link for what waits on the human. Builder and Judge never message the human. [M2] Each item opens with what to decide or do and what happens if nothing is done. [M3]
 
 ## Quota
 
-- Builder and Judge watch their PR until merged, closed or escalated, waking on events and messages (Builder-less CLI orders follow [B15]). Re-ping each commit only once plus once per routine run on `codex-quota`. An `@codex` task or CLI order wakes nobody. Its poster (Coordinator for CLI) sets 15-minute and one-hour reminders. [Q1]
+- Builder and Judge watch their PR until merged, closed or escalated, waking on events and messages (Builder-less CLI orders follow [B15]). Re-ping each commit only once plus once per routine run on `codex-quota`. An `@codex` task or CLI order wakes nobody; its poster (Coordinator for CLI) sets 15-minute and one-hour reminders. [Q1]
 
-- Resolve Builder and Judge threads (`set_thread_resolved`) when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, whichever comes first, and splits long driving or design threads at the next deliverable. [Q5]
+- Resolve Builder and Judge threads when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, and splits long driving or design threads at the next deliverable. [Q5]
 
 ## Runner and minutes
 
-- **Actions minutes.** A PR stays draft during Codex's attack. Every workflow with a job that installs dependencies skips its heavy jobs on drafts (`if: github.event.pull_request.draft != true`) and lists `ready_for_review` in its `pull_request` types; a new workflow keeps both. Before ready, **Test before commit** is the gate. [Q2]
-- **Self-hosted runner.** A private repo with `runner: mini` runs CI on the host Mac (`bin/runner-install`) under `team/RUNNER.md` § Rules, never on a public repo. [Q3]
-- **Runner offline.** After marking ready, or pushing after ready, under `runner: mini`, the Builder sets one reminder at **Runner offline after** (default 30 minutes) and then acts as `team/RUNNER.md` § When it is offline says. [Q4]
+- **Actions minutes.** A PR stays draft during Codex's attack. Every workflow that installs dependencies skips its heavy jobs on drafts (`if: github.event.pull_request.draft != true`) and lists `ready_for_review` in its `pull_request` types; a new workflow keeps both. Before ready, **Test before commit** is the gate. [Q2]
+- **Self-hosted runner.** A private repo with `runner: mini` runs CI on the host Mac under `team/RUNNER.md` § Rules, never on a public repo. [Q3]
+- **Runner offline.** After marking ready, or pushing after ready, under `runner: mini`, the Builder sets one reminder at **Runner offline after** and then acts as `team/RUNNER.md` § When it is offline says. [Q4]
 
 ## Walls
 
 The human sets these up, in full in `team/SETUP.md`; no agent changes them.
 
 - **Main ruleset** on every team repo's default branch, `main: PR only`, empty bypass list (admins included): PR only (0 approvals, squash), required checks green, no force-push, no deletion. [W1]
-- **Board PRs.** The Coordinator writes board files (`.team/backlog/`, `.team/plans/`, `.team/ORDER.md`, its lines in `.team/PAPERCUTS.md`) by one `board: <what>` PR per turn from `board/YYYY-MM-DD-<slug>`. It lists the head's paths with `git diff --no-renames --name-only origin/<default>...<sha>`; all board files and checks passing → a Judge thread (§ Judge 0). No `@codex review`, no review file, never a card. Anything else in the diff: closed, and the change takes the story flow. [W2]
+- **Board PRs.** The Coordinator writes board files (`.team/backlog/`, `.team/plans/`, `.team/ORDER.md`, its lines in `.team/PAPERCUTS.md`) by one `board: <what>` PR per turn from `board/YYYY-MM-DD-<slug>`. It lists the head's paths as `SETUP.md` says; all board files and checks passing → a Judge thread (§ Judge 0). No `@codex review`, no review file, never a card. Anything else in the diff: closed, and the change takes the story flow. [W2]
 - **Merge workflow.** No agent session runs a merge. `.github/workflows/agent-team-merge.yml` squash-merges on a comment line `agent-team-merge: <40-hex head sha>` by the repo owner or `AGENT_ACCOUNT`, on the conditions in `team/SETUP.md`; its job `auto` merges unasked a release bump (`Auto-merge: release`) [W6] and a green rule change (`rules`), unless paused [W7]. `agreed` covers non-bumps on agreement [W9]. It comments `Merged by agent-team-merge` or why not; a Judge that sees neither within 15 minutes tells the Coordinator `NNN merge workflow did not run`, who writes the Operatör line or the runner card. [W3]
 - **Deny rules** from `assets/root/.claude/settings.json`, merged into the repo's `.claude/settings.json`: pushes to `main`/`master`, force-pushes, `gh pr merge --admin`, `gh api` on protection or rulesets. [W4]
 - **Agent account** (optional): a machine user owned by the human with the **Write** role, named in `agent-account:`; its token never lives in a repo, the rulebook or a cloud environment. [W5]
