@@ -78,18 +78,32 @@ jobs:
           pinned=$sha; moved=""
           if [ "$head" != "$sha" ]; then
             # v0.8.37 (CLOUD.md [H6]): the human's yes outlives newer main. Only a card's yes, only a head that contains the pinned one
-            # (same repo), and only when the PR's own diff against its base is the same at both: same files, statuses, blobs and patches.
+            # (same repo), and only when the PR's own diff against its base is the same at both: same files, statuses, blobs, patches and Git modes.
             # Anything else is a new head and needs a new verdict.
             [ "$carded" -gt 0 ] || refuse "the head is $head, not the pinned $sha; a new head needs a new verdict"
             [ "$head_repo" = "$REPO" ] || refuse "the head is $head, not the pinned $sha, and the PR comes from another repo"
             rel=$(gh api "repos/$REPO/compare/$sha...$head" --jq .status 2>&1) || refuse "could not compare the pinned $sha with the head $head: $(tr '\n' ' ' <<<"$rel" | cut -c1-200)"
             [ "$rel" = ahead ] || refuse "the head is $head, not the pinned $sha, and it is $rel of it, not a later head of the same branch"
-            own() { # the PR's own changes at $1 against $base, one line per file; fails when GitHub shows no patch or may not show every file
-              local o
-              o=$(gh api --paginate "repos/$REPO/compare/$base...$1" --jq '(.files // [])[] | [.filename, .status, (.previous_filename // ""), (.sha // ""), ((.patch // "") | @base64)] | @tsv') || return 1
-              [ -n "$o" ] && [ "$(grep -c . <<<"$o")" -lt 3000 ] || return 1
-              ! awk -F'\t' '$5 == "" {f=1} END {exit !f}' <<<"$o" || return 1
-              sort -u <<<"$o"
+            own() { # the PR's own changes at $1 against $base, one line per file: name, status, previous name, blob, patch, Git mode.
+              # Fails when GitHub shows no patch, when compare may not list every file (it lists at most 300 and pages give no more),
+              # or when a mode cannot be read: a mode change alone (100644 to 100755) leaves blob and patch as they were
+              local r=$1 o rows="" fn st pv bs pb md dir tref tj
+              o=$(gh api --paginate "repos/$REPO/compare/$base...$r" --jq '(.files // [])[] | [.filename, .status, (.previous_filename // "-"), (.sha // "-"), (((.patch // "") | @base64) | if . == "" then "-" else . end)] | @tsv') || return 1
+              [ -n "$o" ] && [ "$(grep -c . <<<"$o")" -lt 300 ] || return 1
+              while IFS=$'\t' read -r fn st pv bs pb; do
+                [ "$pb" != - ] || return 1
+                md=none
+                if [ "$st" != removed ]; then
+                  dir=$(dirname "$fn"); tref=$r
+                  [ "$dir" = . ] || tref="$r:$(jq -rn --arg p "$dir" '$p | split("/") | map(@uri) | join("/")')"
+                  tj=$(gh api "repos/$REPO/git/trees/$tref") || return 1
+                  [ "$(jq -r '.truncated // false' <<<"$tj")" = false ] || return 1
+                  md=$(jq -r --arg n "${fn##*/}" '[.tree[] | select(.path == $n) | .mode] | first // empty' <<<"$tj")
+                  [ -n "$md" ] || return 1
+                fi
+                rows+="$fn"$'\t'"$st"$'\t'"$pv"$'\t'"$bs"$'\t'"$pb"$'\t'"$md"$'\n'
+              done <<<"$o"
+              sort -u <<<"$rows"
             }
             od=$(own "$sha") || refuse "could not read the PR's own diff at the pinned $sha, or it has a file GitHub shows no patch for: a new head needs a new verdict"
             nd=$(own "$head") || refuse "could not read the PR's own diff at the head $head, or it has a file GitHub shows no patch for: a new head needs a new verdict"

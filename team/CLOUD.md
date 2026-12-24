@@ -63,7 +63,7 @@ Skip the Judge under [W8] (including board PRs, except refusals and samples) whe
 2. **Packages made outside the team** (a Projects thread, a Remote Control session, the human's own script) go through a PR the same way before anyone runs them; their maker drives the Codex rounds as in § Builder and a Judge rules. [D2]
 3. **Fact angle.** Every Codex round on a data PR also gets `@codex review — facts: check every changed value against its cited source, against the record's other fields and against open findings in the project's audit files. Number findings M/S/N with file:line.` [D3]
 4. **Exports** wait for a review like any PR. A fact finding on one is fixed at the source (a correction package, reviewed as above) and the content exported again, never by editing the exported file. [D4]
-5. **No fallback.** A data change run against a database (SQL, migration, apply file) never takes a rule that lets a review go on without Codex, and never merges with a required check unrun. It waits; its author tells the Coordinator, who puts it to the human on a decision card. Files the build only loads may take [J12]'s review. [D5]
+5. **No fallback.** A data change never merges with a required check unrun. These never take a rule that lets a review go on without Codex: a change that a merge, job or deploy runs against a database (`supabase/migrations/**`), the run itself ([D1]), and a PR mixing either with other files. They wait; the author tells the Coordinator, who puts it to the human on a decision card. A package only stored in the repo (JSON, CSV, SQL a named human runs by hand) may take [J12]'s review. [D5]
 6. **The Operatör line** for an approved package names the PR and the reviewed sha; the operator runs the files exactly as they are at that sha. The Coordinator writes it after the Judge approves; running it stays the operator's step. [D6]
 
 ## Human approval
@@ -103,19 +103,19 @@ One scheduled routine per project, daily. Its first run each week reads the **Si
 
 ## What reaches the human
 
-One digest per active day: merges (on agreement, with a link), escalations, new `## Retro` rows, and the board's link for what waits on the human. Builder and Judge never message the human. [M2] Each item opens with what to decide or do and what happens if nothing is done. [M3]
+One digest per active day, none on quiet days: merges (on agreement with a link, for a revert PR), escalations, new `## Retro` rows, and the board's link for what waits on the human. Builder and Judge never message the human. [M2] Each item opens with what to decide or do and what happens if nothing is done. [M3]
 
 ## Quota
 
 - Builder and Judge watch their PR until merged, closed or escalated, waking on events and messages (Builder-less CLI orders follow [B15]). Re-ping each commit only once plus once per routine run on `codex-quota`. An `@codex` task or CLI order wakes nobody; its poster (Coordinator for CLI) sets 15-minute and one-hour reminders. [Q1]
 
-- Resolve Builder and Judge threads when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, and splits long driving or design threads at the next deliverable. [Q5]
+- Resolve Builder and Judge threads when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, whichever comes first, and splits long driving or design threads at the next deliverable. [Q5]
 
 ## Runner and minutes
 
 - **Actions minutes.** A PR stays draft during Codex's attack. Every workflow that installs dependencies skips its heavy jobs on drafts (`if: github.event.pull_request.draft != true`) and lists `ready_for_review` in its `pull_request` types; a new workflow keeps both. Before ready, **Test before commit** is the gate. [Q2]
 - **Self-hosted runner.** A private repo with `runner: mini` runs CI on the host Mac under `team/RUNNER.md` § Rules, never on a public repo. [Q3]
-- **Runner offline.** After marking ready, or pushing after ready, under `runner: mini`, the Builder sets one reminder at **Runner offline after** and then acts as `team/RUNNER.md` § When it is offline says. [Q4]
+- **Runner offline.** After marking ready, or pushing after ready, under `runner: mini`, the Builder sets one reminder at **Runner offline after** (default 30 minutes) and then acts as `team/RUNNER.md` § When it is offline says. [Q4]
 
 ## Walls
 

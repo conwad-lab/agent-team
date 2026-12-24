@@ -21,6 +21,7 @@ echo "$*" >> "$FAKE/calls"
 case "$*" in
   "api repos/o/r/pulls/7") cat "$FAKE/pr.json" ;;
   "api repos/o/r/compare/"*"..."*" --jq .status") [ -f "$FAKE/rel" ] && cat "$FAKE/rel" || echo ahead ;;
+  "api repos/o/r/git/trees/"*) f="$FAKE/tree-${2##*/trees/}"; f="${f%%:*}"; if [ -f "$f" ]; then cat "$f"; else echo '{"truncated":false,"tree":[{"path":"a.json","mode":"100644"},{"path":"007-x.md","mode":"100644"},{"path":"b.json","mode":"100644"}]}'; fi ;;
   "api --paginate repos/o/r/compare/main..."*" --jq"*) f="$FAKE/own-${3##*...}"; [ -f "$f" ] && jq -r "${*: -1}" "$f" || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;;
   "api repos/o/r/contents/.team?ref=main") [ -f "$FAKE/team-500" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; [ -f "$FAKE/has-team" ] && echo '[]' || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   "api --paginate repos/o/r/pulls/7/files --jq"*) printf '%s\n' .team/reviews/007-x.md .team/reviews/007-x.response.md src/a.js ;;
@@ -1036,6 +1037,18 @@ agent-team-merge: $S"
 stale; printf -- '---\nverdict: request-changes\n---\n' > "$FAKE/review.md"; run "$CARD
 agent-team-merge: $S"
 ! mergedh && said "no review file" && ok "newer head, review file not approving: still refused" || nok "newer head without approving review"
+
+stale; echo '{"truncated":false,"tree":[{"path":"a.json","mode":"100755"},{"path":"007-x.md","mode":"100644"}]}' > "$FAKE/tree-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "own diff differs" && ok "only the Git mode of a file changed (100644 to 100755): refused" || nok "mode change"
+
+stale; echo '{"truncated":true,"tree":[]}' > "$FAKE/tree-$H"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff at the head" && ok "truncated tree: refused" || nok "truncated tree"
+
+stale; big=$(jq -n '{files: [range(0;300) | {filename: "data/f\(.).json", status: "added", sha: "b", patch: "@@ -0,0 +1 @@\n+x"}]}'); own $S "$big"; own $H "$big"; run "$CARD
+agent-team-merge: $S"
+! mergedh && said "could not read the PR's own diff" && ok "300 files (compare's cap, more may be hidden): refused" || nok "300 files"
 
 setup "feat: x" false $S; : > "$FAKE/comments"; run "$CARD
 agent-team-merge: $S"
