@@ -498,9 +498,13 @@ reset redrate; tick
 check "a build failure that only mentions 429 and a rate limit: bounced, no cooldown, no waiting" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && [ ! -f $T/work/.provider-out.codex ] && ! bodies | grep -q "^codex-cli: waiting"'
 reset ok; BUILD_PROVIDERS="codex *" tick
 check "a provider list with a glob: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "space-separated list of provider names" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
-reset ok; BUILD_PROVIDERS="codex	codex" tick
-check "a tab or several blanks between provider names are one separator" '[ "$(cat $T/rc)" = 0 ] && last_comment | head -1 | grep -qx "codex-cli: done"'
-check "run_build and fix_round are never called on the left of && or || (errexit would be off inside)" '! grep -nE "(^|[;&|] *)(run_build|fix_round) .*(&&|\|\|)|(&&|\|\|) *(run_build|fix_round) " $SKILL/bin/codex-cli-poll | grep -v "^[0-9]*:[[:space:]]*#" | grep -vE "^[0-9]+:(run_build|fix_round)\(\)"'
+reset ok; BUILD_PROVIDERS="  codex		codex  " tick
+check "tabs, several blanks and blanks at both ends are one separator" '[ "$(cat $T/rc)" = 0 ] && last_comment | head -1 | grep -qx "codex-cli: done"'
+# only the LEFT side of && / || (or a call under if/!) turns errexit off inside; "[ x ] && fix_round" is fine. grep -n puts the line number first
+GUARD='^[0-9]+:[[:space:]]*(if +|! +|while +)?(run_build|fix_round) .*(&&|\|\|)'
+check "the guard sees an indented run_build on the left of &&" 'printf "12:      run_build x && y\n" | grep -Eq "$GUARD"'
+check "the guard leaves a call on the right of && alone" '! printf "12:  [ \"\$N\" = 1 ] && fix_round a\n" | grep -Eq "$GUARD"'
+check "run_build and fix_round are never called on the left of && or || (errexit would be off inside)" '! grep -nE "(run_build|fix_round) " $SKILL/bin/codex-cli-poll | grep -Ev "^[0-9]+:[[:space:]]*#" | grep -Eq "$GUARD"'
 reset ok; BUILD_PROVIDERS=" " tick
 check "an empty provider list: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "BUILD_PROVIDERS is empty" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
 # an unknown provider in the list stops the poller with its name

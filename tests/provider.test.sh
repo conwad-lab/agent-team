@@ -147,15 +147,15 @@ PROVIDER_FROM=""
 
 
 # S1: a minute-precise time of day that is now or just passed is not tomorrow; the cooldown never ends before the named minute is over.
-# The time of day is read against the host's own date, so these use the real clock (a midnight crossing is not testable without faking `date`)
-NOWC="$(date +%s)"; export PROVIDER_NOW=$NOWC
-at() { printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at %s.\n' "$(date -d "@$(( NOWC + $1 ))" '+%-I:%M %p')" > "$T/s$2"; }
-at 0 1; at -420 2; at -1800 3; at 420 5
-check "S1: the current minute: not tomorrow (the end is less than 2 minutes away)" '[ "$(provider_reset_epoch "$T/s1")" -le $(( NOWC + 120 )) ]'
+# "Today" is the date of PROVIDER_NOW, so these are fixed in time (host TZ is UTC here)
+export TZ=UTC
+tod() { export PROVIDER_NOW; PROVIDER_NOW="$(date -u -d "$1" +%s)"; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at %s.\n' "$2" > "$T/s"; }
+check "S1: the current minute: the end is the minute's end, not tomorrow" 'tod "2026-12-20 19:32:30" "7:32 PM"; [ "$(provider_reset_epoch "$T/s")" = $(( PROVIDER_NOW + 30 )) ]'
 rm -f "$T"/work/.provider-*
-check "S1: the cooldown for it is the fallback or the minute's end, never a day" '[ "$(provider_cool codex "$T/s1")" -le $(( NOWC + 3600 )) ]'
-check "S1: 7 minutes ago is just passed, not tomorrow" '[ "$(provider_reset_epoch "$T/s2")" -le "$NOWC" ]'
-check "S1: 30 minutes ago still means tomorrow" '[ "$(provider_reset_epoch "$T/s3")" -gt $(( NOWC + 80000 )) ]'
-check "S1: a time 7 minutes ahead stays ahead, a minute past it" '[ "$(provider_reset_epoch "$T/s5")" -gt $(( NOWC + 300 )) ] && [ "$(provider_reset_epoch "$T/s5")" -lt $(( NOWC + 600 )) ]'
+check "S1: the cooldown for it ends at the minute's end, not 1439 minutes on" 'tod "2026-12-20 19:32:30" "7:32 PM"; [ "$(provider_cool codex "$T/s")" = $(( PROVIDER_NOW + 30 )) ]'
+check "S1: 7 minutes ago is just passed, not tomorrow" 'tod "2026-12-20 19:32:30" "7:25 PM"; [ "$(provider_reset_epoch "$T/s")" -le "$PROVIDER_NOW" ]'
+check "S1: 32 minutes ago still means tomorrow" 'tod "2026-12-20 19:32:30" "7:00 PM"; [ "$(provider_reset_epoch "$T/s")" = $(date -u -d "2026-12-21 19:01:00" +%s) ]'
+check "S1: across midnight: 11:59 PM read at 00:00:20 is yesterday's, just passed" 'tod "2026-12-21 00:00:20" "11:59 PM"; [ "$(provider_reset_epoch "$T/s")" = $(date -u -d "2026-12-21 00:00:00" +%s) ]'
+check "S1: a time ahead stays ahead, a minute past it" 'tod "2026-12-20 19:32:30" "7:40 PM"; [ "$(provider_reset_epoch "$T/s")" = $(date -u -d "2026-12-20 19:41:00" +%s) ]'
 unset PROVIDER_NOW
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi
