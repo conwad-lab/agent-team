@@ -93,6 +93,26 @@ book "$OWN"; rm "$OWN/bin/provider-lib"; cooling; loop coder
 check "half a quota part in the host's own clone: the pin is used" '[ "$(runs)" = 0 ] && from "$PIN"'
 book "$OWN"; echo 'if then' > "$OWN/bin/provider-local"; cooling; loop coder
 check "a broken file in the host's own clone: the pin is used" '[ "$(runs)" = 0 ] && from "$PIN"'
+# a damaged copy never counts as usable: the intact pin is used, and without one the log says OFF, never "on"
+damage() { # KIND: damage the host's own copy
+  book "$OWN"
+  case "$1" in
+    "provider-lib with a conflict marker") { echo '<<<<<<< HEAD'; cat "$SKILL/bin/provider-lib"; } > "$OWN/bin/provider-lib" ;;
+    "provider-lib cut inside a function") head -c 1200 "$SKILL/bin/provider-lib" > "$OWN/bin/provider-lib" ;;
+    "provider-lib cut between two functions") sed '/^provider_cool()/,$d' "$SKILL/bin/provider-lib" > "$OWN/bin/provider-lib" ;;
+    "an empty provider-lib") : > "$OWN/bin/provider-lib" ;;
+    "an empty provider-local") : > "$OWN/bin/provider-local" ;;
+    "provider-local cut between two functions") sed '/^provider_hold()/,$d' "$SKILL/bin/provider-local" > "$OWN/bin/provider-local" ;;
+  esac
+}
+for k in "provider-lib with a conflict marker" "provider-lib cut inside a function" "provider-lib cut between two functions" \
+         "an empty provider-lib" "an empty provider-local" "provider-local cut between two functions"; do
+  damage "$k"; book "$PIN"; cooling; loop coder
+  check "$k, intact pin: the pin is used" '[ "$(runs)" = 0 ] && from "$PIN" && ! from "$OWN"'
+  rm -f "$PIN/bin/provider-lib" "$PIN/bin/provider-local"; cooling; loop coder
+  check "$k, no pin: OFF in the log, never on" '[ "$(runs)" -ge 1 ] && grep -q "quota stop: OFF" $L/logs/coder.log && ! grep -q "quota stop: on" $L/logs/coder.log'
+done
+book "$PIN"
 book "$OWN"; book "$T/my book"; cooling; LOOP_RULEBOOK="$T/my book" loop coder
 check "LOOP_RULEBOOK names another clone (with a blank in its path)" '[ "$(runs)" = 0 ] && from "$T/my book"'
 rm -rf "$OWN" "$PIN/bin/provider-lib" "$PIN/bin/provider-local"; cooling; loop coder

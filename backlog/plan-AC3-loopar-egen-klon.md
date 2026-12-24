@@ -8,7 +8,7 @@ verdict: plan
 Story: `backlog/story-AC3-loopar-egen-klon.md`. Repo conwad-lab/agent-team, base main d32e29b. Branch `rulebook/v0.8.40-loops-own-clone`. Built directly by the Builder thread (Rulebook story, a script the Mac mini runs).
 
 ## Approach
-- `bin/local/role-loop.sh` tries two places in order, `LOOP_RULEBOOK` and the clone's pin. A place counts only when both files are readable there (`provider-local` sources the `provider-lib` next to it, so the two are never mixed) and sourcing succeeds.
+- `bin/local/role-loop.sh` tries two places in order, `LOOP_RULEBOOK` and the clone's pin. A place counts only when both files are readable there (`provider-local` sources the `provider-lib` next to it, so the two are never mixed) both parse, and a trial load in a subshell shows every function the loop needs (judge round 1, M1: a damaged `provider-lib` loaded without an error).
 - One log line names the copy in use, one names each place that was not usable, and `quota stop: OFF` is logged when none was.
 - Read once at loop start, as before: a `git pull` in the host's clone takes effect at the next loop restart.
 
