@@ -1,5 +1,5 @@
 ---
-id: rulebook-AX
+id: rulebook-AY
 title: "Rulebook story. A Gemini receipt names every file it did not read, and bin/model-review gets a dry run"
 repo: conwad-lab/agent-team (main)
 ---

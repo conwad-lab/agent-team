@@ -1,11 +1,11 @@
 ---
-id: rulebook-AX
+id: rulebook-AY
 verdict: plan
 ---
 
-# Plan AX: unread files in a Gemini receipt, and a dry run
+# Plan AY: unread files in a Gemini receipt, and a dry run
 
-Story: `backlog/story-AX-model-review-unread.md`. Base main, branch `rulebook/ax-model-review-unread`.
+Story: `backlog/story-AY-model-review-unread.md`. Base main, branch `rulebook/ay-model-review-unread`.
 
 ## Estimate
 size: XS
