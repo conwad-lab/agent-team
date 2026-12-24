@@ -93,10 +93,13 @@ if [ "$MODE" = container ]; then
   if [ "$WITH_AGY" = 1 ]; then
     grep -q '^CODEX_CONTAINER=1$' "$CONF" || die "containerläget är inte på. Kör raden med --container först: agy körs bara i containern."
     [ -n "$AGY_HOME_V" ] || AGY_HOME_V="$HOME/.config/agent-team/agy-home"
-    case "${AGY_HOME_V%/}" in
-      /|"${HOME%/}"|"${HOME%/}/Library"|"${HOME%/}/Library/"*|"${HOME%/}/.gemini"|"${HOME%/}/.gemini/"*|*[:,]*)
-        die "AGY_HOME ($AGY_HOME_V) får inte vara hemmappen, ~/Library eller ~/.gemini: det ska vara en egen mapp som bara containerns agy-inloggning skriver i." ;;
-    esac
+    # one check, the poller's own (bin/provider-lib): the path is resolved before it is judged, and it is the resolved
+    # path that is made, written to the config and mounted. Checked before anything is created or mounted.
+    # shellcheck disable=SC1091
+    . "$SRC/bin/provider-lib"
+    AGY_HOME_ASKED="$AGY_HOME_V"
+    AGY_HOME_V="$(provider_own_dir "$AGY_HOME_ASKED" new)" \
+      || die "AGY_HOME ($AGY_HOME_ASKED) får inte vara hemmappen eller en mapp ovanför den, inte ligga i ~/Library, ~/.gemini eller ~/.codex, och måste gå att slå upp: det ska vara en egen mapp som bara containerns agy-inloggning skriver i."
   fi
   BUILD_LINE="docker build --pull -t $TAG --build-arg CODEX_VERSION=${CODEX_V:-latest}$AGY_ARG $SRC/assets/codex-cli"
   say "Bygger avbilden (några minuter första gången): $BUILD_LINE"
@@ -116,11 +119,14 @@ if [ "$MODE" = container ]; then
   if [ "$WITH_AGY" = 1 ]; then
     # the sign-in is made by agy itself inside the container and kept in a file in AGY_HOME: no keyring exists there,
     # and nothing of the host's Keychain or its own ~/.gemini is mounted, now or in a run
-    mkdir -p "$AGY_HOME_V"; chmod 700 "$AGY_HOME_V"
+    mkdir -p "$AGY_HOME_V"
+    [ "$(provider_own_dir "$AGY_HOME_V" || true)" = "$AGY_HOME_V" ] || die "AGY_HOME ($AGY_HOME_V) pekar inte längre på en egen mapp."
+    chmod 700 "$AGY_HOME_V"
     { grep -v -E '^AGY_HOME=' "$CONF" || true; printf 'AGY_HOME="%s"\n' "$AGY_HOME_V"; } > "$CONF.new"
     chmod 600 "$CONF.new"; mv "$CONF.new" "$CONF"
     # shellcheck disable=SC1090
     BOX_USER="$( (. "$CONF"; printf '%s' "${CODEX_CONTAINER_USER:-1000:1000}") )"
+    [[ "$BOX_USER" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || die "CODEX_CONTAINER_USER ($BOX_USER) måste vara <uid>:<gid> och aldrig 0: agy loggas inte in som root."
     say ""
     say "agy loggas in I CONTAINERN (inte i nyckelringen). Inloggningen sparas i $AGY_HOME_V."
     LOGIN_LINE="docker run --rm -it --pull never --user $BOX_USER --cap-drop ALL --security-opt no-new-privileges -v $AGY_HOME_V:/home/codex/.gemini $IMAGE_ID env TZ=UTC GEMINI_FORCE_FILE_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=1 agy login --no-browser"

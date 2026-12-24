@@ -125,13 +125,13 @@ if [ "$AGY_ON" = 1 ] || [ "$AGY_CHECK" = 1 ]; then
   adie() { echo "codex-cli-poll: $1 (team/CODEX-CLI.md § Providers, agy)" >&2; exit 2; }
   [ "$BOX" = 1 ] || adie "the agy provider runs only in the poller's container (CODEX_CONTAINER=1); it is never run on the host"
   [ -n "$AGY_HOME" ] || adie "AGY_HOME is not set: run bin/codex-cli-install --agy (agy signs in inside the container)"
-  case "$AGY_HOME" in *[:,]*) adie "AGY_HOME may not hold ':' or ',' (docker reads them in a mount)" ;; esac
-  # the sign-in must be the container's own: never the home folder, the Keychains or the host's own agy profile
-  case "${AGY_HOME%/}" in
-    /|"${HOME%/}"|"${HOME%/}/Library"|"${HOME%/}/Library/"*|"${HOME%/}/.gemini"|"${HOME%/}/.gemini/"*)
-      adie "AGY_HOME $AGY_HOME is the host's own (home folder, Library or ~/.gemini); it must be a directory only the container's agy login wrote" ;;
-  esac
-  [ -d "$AGY_HOME" ] && [ -n "$(ls -A "$AGY_HOME" 2>/dev/null)" ] || adie "AGY_HOME $AGY_HOME is missing or empty: run bin/codex-cli-install --agy"
+  [ -d "$AGY_HOME" ] || adie "AGY_HOME $AGY_HOME is missing or empty: run bin/codex-cli-install --agy"
+  # the sign-in must be the container's own: never the home folder, the Keychains or the host's own agy or codex
+  # profile. The path is resolved first, and from here on AGY_HOME is the resolved one: the check, the copy and the
+  # mount all use it, so a symlink or a `..` is judged, copied and mounted by where it leads
+  AGY_HOME_SET="$AGY_HOME"
+  AGY_HOME="$(provider_own_dir "$AGY_HOME")" || adie "AGY_HOME $AGY_HOME_SET is the host's own (the home folder or a parent of it, or in ~/Library, ~/.gemini or ~/.codex), holds ':' or ',', or cannot be resolved; it must be a directory only the container's agy login wrote"
+  [ -n "$(ls -A "$AGY_HOME" 2>/dev/null)" ] || adie "AGY_HOME $AGY_HOME is missing or empty: run bin/codex-cli-install --agy"
   [[ "$AGY_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || adie "AGY_MODEL is not a plain model id: '$AGY_MODEL'"
   for w in $AGY_FLAGS; do
     [[ "$w" =~ ^(--[a-z][a-z-]*|[a-z][a-z0-9-]*)$ ]] || adie "AGY_FLAGS holds plain agy flags and words, not '$w'"
@@ -142,6 +142,12 @@ if [ "$AGY_ON" = 1 ] || [ "$AGY_CHECK" = 1 ]; then
   [[ "$AGY_LIMIT_MIN" =~ ^[1-9][0-9]{0,2}$ ]] || adie "AGY_LIMIT_MIN is a whole number of minutes, not '$AGY_LIMIT_MIN'"
 fi
 [ "$DRY" = 1 ] || mkdir -p "$WORK_DIR"
+# a tick killed in a side run (agy usage, --agy-check) leaves its directory, with a copy of the sign-in, behind: remove
+# the ones no live run can still own
+if [ "$DRY" != 1 ]; then
+  if [[ "$AGY_LIMIT_MIN" =~ ^[1-9][0-9]{0,2}$ ]]; then AGY_SWEEP_MIN=$(( AGY_LIMIT_MIN * 2 + 60 )); else AGY_SWEEP_MIN=120; fi
+  find "$WORK_DIR" -maxdepth 1 \( -name '.agy-side.*' -o -name '.agy-check.*' \) -mmin "+$AGY_SWEEP_MIN" -exec rm -rf {} + 2>/dev/null || true
+fi
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 dur() { if [ "$1" -ge 60 ]; then echo "$(( $1 / 60 )) min"; else echo "$1 s"; fi; }
@@ -193,7 +199,10 @@ box_proxy_up() { # once per run, before the first container, when CODEX_EGRESS l
 }
 box_sweep() { # box_sweep RUN_ID: stop whatever container of that run is left, and its network
   local ids
-  ids="$(dockerx ps -aq --filter "name=cli-$1" 2>/dev/null || true)"
+  # docker's name filter matches a part of a name: run 123 must not take run 1234's containers. Only this run's own
+  # names count: cli-<run> and cli-<run>-<suffix>
+  ids="$(dockerx ps -a --filter "name=cli-$1" --format '{{.ID}} {{.Names}}' 2>/dev/null \
+    | awk -v n="cli-$1" '{ k = $2; sub(/^\//, "", k); if (k == n || index(k, n "-") == 1) print $1 }' || true)"
   # shellcheck disable=SC2086
   [ -z "$ids" ] || dockerx rm -f $ids >/dev/null 2>&1 || true
   [ -z "$CODEX_EGRESS" ] || dockerx network rm "cli-$1-net" >/dev/null 2>&1 || true
@@ -206,6 +215,22 @@ AGY_ENV=(env TZ=UTC GEMINI_FORCE_FILE_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=1
 # its JSON result between two marker lines and the tail of its stderr after them (where a quota error stands).
 # shellcheck disable=SC2016
 AGY_RUN='if [ -n "$1" ]; then bash -c "$1" < /dev/null || exit 97; fi; shift; p="$(cat)"; err="${TMPDIR:-/tmp}/agy.err.$$"; echo AGY-RESULT-BEGIN; "$@" -p "$p" 2> "$err"; rc=$?; echo; echo AGY-RESULT-END; tail -n 40 "$err" 2>/dev/null; exit "$rc"'
+# agy_json FILE: the JSON agy printed, between the last pair of marker lines in a run's output. agy_status JSON: its
+# `status`, or nothing. One reading for a build and for the trial.
+agy_json() { awk '/^AGY-RESULT-BEGIN$/ {on=1; buf=""; next} /^AGY-RESULT-END$/ {on=0; next} on {buf = buf $0 "\n"} END {printf "%s", buf}' "$1" 2>/dev/null || true; }
+agy_status() { printf '%s' "$1" | jq -r 'if type == "object" then (.status // "" | tostring) else "" end' 2>/dev/null | tail -n 1 || true; }
+# agy_secrets: the token values in AGY_HOME and in the run's copy of it (a token agy refreshed in a run), one a line:
+# what a JSON key named like a token or secret holds, and a token file that is one bare value. redact and the push
+# guard use them, so the Google sign-in never leaves the host in a comment, a PR text or a pushed file.
+agy_secrets() {
+  local d
+  for d in "$AGY_HOME" "${RUN_DIR:+$RUN_DIR/agy-home}"; do
+    if [ -z "$d" ] || [ ! -d "$d" ]; then continue; fi
+    { grep -rhoaiE '"[a-z_]*(token|secret)[a-z_]*"[[:space:]]*:[[:space:]]*"[^"]{16,}"' "$d" 2>/dev/null | sed -E 's/^.*:[[:space:]]*"//; s/"$//' || true; }
+    { find "$d" -type f -iname '*token*' -size -64k -exec grep -haxE '[^[:space:]]{16,}' {} + 2>/dev/null || true; }
+  done | sort -u
+}
+AGY_SHAPES='ya29\.[A-Za-z0-9._-]{20,}|1//[A-Za-z0-9_-]{20,}'   # Google's access and refresh tokens by shape
 box_agy_args() { # box_agy_args [INSTALL_CMD] [NAME]: agy's run on $RUN_DIR/tree; the prompt comes on stdin
   local w
   box_args "${2:-$BOX_NAME}" "$RUN_DIR/tree"
@@ -215,16 +240,26 @@ box_agy_args() { # box_agy_args [INSTALL_CMD] [NAME]: agy's run on $RUN_DIR/tree
 }
 # agy_side TAG SECS OUTFILE ARGS...: one short agy command (usage, login status, a check prompt) in a container of its
 # own, on an empty /work, with its own copy of AGY_HOME; stopped after SECS. Its output goes to OUTFILE. 124: stopped.
+# With TAG p the one argument is a prompt, run exactly as a build's is (box_agy_args).
 agy_side() {
-  local tag="$1" secs="$2" out="$3" d pid t0 rc=0 BOX_NAME RUN_DIR BOX_PROXY=0
+  local tag="$1" secs="$2" out="$3" d pid t0 rc=0 w BOX_NAME RUN_DIR BOX_PROXY=0
   shift 3
   d="$(mktemp -d "$WORK_DIR/.agy-side.XXXXXX")" || return 1
   BOX_NAME="cli-agy$tag-$$"; RUN_DIR="$d"
   mkdir -p "$d/work" && cp -R "$AGY_HOME" "$d/agy-home" || { rm -rf "$d"; return 1; }
   box_proxy_up
   box_args "$BOX_NAME" "$d/work"
-  BOX_ARGS+=(-v "$d/agy-home:/home/codex/.gemini" "$CODEX_IMAGE" "${AGY_ENV[@]}" agy "$@")
-  dockerx "${BOX_ARGS[@]}" > "$out" 2>&1 < /dev/null &
+  if [ "$tag" = p ]; then
+    # the trial's prompt goes the way a build's does: the same wrapper, flags, model and limit, the prompt on stdin
+    BOX_ARGS+=(-i -v "$d/agy-home:/home/codex/.gemini" "$CODEX_IMAGE" bash -c "$AGY_RUN" box "" "${AGY_ENV[@]}" agy --model "$AGY_MODEL")
+    for w in $AGY_FLAGS; do BOX_ARGS+=("$w"); done
+    BOX_ARGS+=(--output-format json --print-timeout "${AGY_LIMIT_MIN}m")
+    printf '%s' "$1" > "$d/prompt"
+    dockerx "${BOX_ARGS[@]}" > "$out" 2>&1 < "$d/prompt" &
+  else
+    BOX_ARGS+=(-v "$d/agy-home:/home/codex/.gemini" "$CODEX_IMAGE" "${AGY_ENV[@]}" agy "$@")
+    dockerx "${BOX_ARGS[@]}" > "$out" 2>&1 < /dev/null &
+  fi
   pid=$!; t0=$(date +%s)
   while kill -0 "$pid" 2>/dev/null; do
     if [ $(( $(date +%s) - t0 )) -ge "$secs" ]; then dockerx rm -f "$BOX_NAME" >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true; rc=124; break; fi
@@ -266,16 +301,18 @@ if [ "$AGY_CHECK" = 1 ]; then
   agy_side s 60 "$co" login --status || crc=$?
   if [ "$crc" = 0 ]; then echo "1 sign-in: agy is signed in inside the container (file storage, no keyring)"
   else echo "1 sign-in: NOT signed in inside the container (agy login --status exited $crc):"; sed 's/^/    /' "$co" | tail -n 10; bad=1; fi
+  # what a tick does: a reading counts only when `agy usage` exits 0 and a per cent left can be read from it
   crc=0; agy_side u 90 "$co" usage || crc=$?
   left="$(provider_usage_left "$(cat "$co")" "$AGY_USAGE_MATCH")"
   echo "2 usage: \`agy usage\` exited $crc and said:"; sed 's/^/    /' "$co" | tail -n 20
-  if [[ "$left" =~ ^[0-9]+$ ]]; then echo "  read as $left per cent left; agy is called above $AGY_MIN_LEFT"
+  if [ "$crc" != 0 ]; then echo "  NOT usable: a tick reads it only when \`agy usage\` exits 0"; bad=1
+  elif [[ "$left" =~ ^[0-9]+$ ]]; then echo "  read as $left per cent left; agy is called above $AGY_MIN_LEFT"
   else echo "  NOT readable as a per cent left (set AGY_USAGE_MATCH, or report the format)"; bad=1; fi
-  crc=0; agy_side p $(( AGY_LIMIT_MIN * 60 + 30 )) "$co" --model "$AGY_MODEL" --output-format json --print-timeout "${AGY_LIMIT_MIN}m" -p 'Reply with exactly: OK' || crc=$?
-  # the status wherever it stands in the output: a warning line before the JSON must not fail the trial
-  st="$(grep -Eo '"status"[[:space:]]*:[[:space:]]*"[A-Za-z_]+"' "$co" 2>/dev/null | tail -n 1 | sed -E 's/.*"([A-Za-z_]+)"$/\1/' || true)"
-  if [ "$crc" = 0 ] && [ "$st" = SUCCESS ]; then echo "3 prompt: $AGY_MODEL answered, status SUCCESS"
-  else echo "3 prompt: FAILED (exit $crc, status '${st:-none}'):"; sed 's/^/    /' "$co" | tail -n 10; bad=1; fi
+  # the prompt goes the way a build's does: same wrapper, AGY_FLAGS, model and limit, and the same reading of the result
+  crc=0; agy_side p $(( AGY_LIMIT_MIN * 60 + 30 )) "$co" 'Reply with exactly: OK' || crc=$?
+  st="$(agy_status "$(agy_json "$co")")"
+  if [ "$crc" = 0 ] && [ "$st" = SUCCESS ]; then echo "3 prompt: $AGY_MODEL answered with AGY_FLAGS \"$AGY_FLAGS\", status SUCCESS"
+  else echo "3 prompt: FAILED (exit $crc, status '${st:-none}'; run as a build runs it, with AGY_FLAGS \"$AGY_FLAGS\"):"; sed 's/^/    /' "$co" | tail -n 10; bad=1; fi
   rm -f "$co"
   if [ "$bad" = 0 ]; then echo "agy-check: all three hold. To let agy build when Codex is out: BUILD_PROVIDERS=\"codex agy\" in $CONF"
   else echo "agy-check: NOT ready; leave agy out of BUILD_PROVIDERS"; fi
@@ -361,9 +398,12 @@ gitc() {
   GH_TOKEN="$TOKEN" git -c credential.helper= \
     -c 'credential.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f' "$@"
 }
-redact() { # redact TEXT: the token and anything shaped like a GitHub token never leave the host in a comment or PR
-  local t="${1//"$TOKEN"/[redacted]}"
-  printf '%s' "$t" | sed -E 's/github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}/[redacted]/g'
+redact() { # redact TEXT: the token, anything shaped like a GitHub token and agy's Google sign-in never leave the host in a comment or PR
+  local t="${1//"$TOKEN"/[redacted]}" g
+  if [ -n "$AGY_HOME" ]; then
+    while IFS= read -r g; do [ -z "$g" ] || t="${t//"$g"/[redacted]}"; done < <(agy_secrets)
+  fi
+  printf '%s' "$t" | sed -E "s#github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|$AGY_SHAPES#[redacted]#g"
 }
 post() { # post REPO ISSUE BODY -> prints the new comment id
   [ "$DRY" = 1 ] && { log "dry-run: would comment on $1#$2: $(printf '%s' "$3" | head -1)"; echo 0; return 0; }
@@ -799,8 +839,10 @@ if [ "$BOX" = 1 ]; then
   BOX_NAME="cli-$RUN_ID"; RUN_DIR="$WORK_DIR/wt/$RUN_ID.box"
   WT_GD="$(git -C "$WT" rev-parse --absolute-git-dir)"
   mkdir -p "$RUN_DIR/codex-home"
-  [ -r "$CODEX_AUTH" ] || bounce "container: no Codex sign-in file at $CODEX_AUTH (run \`codex login\` on $HOST)"
-  cp "$CODEX_AUTH" "$RUN_DIR/auth.json"; chmod 600 "$RUN_DIR/auth.json"
+  case " $BUILD_PROVIDERS " in *" codex "*)   # a host that lists agy alone needs no Codex sign-in
+    [ -r "$CODEX_AUTH" ] || bounce "container: no Codex sign-in file at $CODEX_AUTH (run \`codex login\` on $HOST)"
+    cp "$CODEX_AUTH" "$RUN_DIR/auth.json"; chmod 600 "$RUN_DIR/auth.json" ;;
+  esac
   : > "$RUN_DIR/codex-home/config.toml"
   [ -z "$CODEX_EFFORT" ] || printf 'model_reasoning_effort = "%s"\n' "$CODEX_EFFORT" > "$RUN_DIR/codex-home/config.toml"
   export_tree "$RUN_DIR/tree"
@@ -917,7 +959,6 @@ run_provider() { # NAME: runs the build with that provider; sets CRC, KILLED, OU
     agy)
       # never on the host (the config check already stopped that); the sign-in is a fresh copy of the container's own
       [ "$BOX" = 1 ] || bounce "agy cannot run outside the container"
-      ANY_AGY=1
       rm -rf "$RUN_DIR/agy-home"; cp -R "$AGY_HOME" "$RUN_DIR/agy-home"
       rm -f "$LAST"
       run_codex_once "$RUN_PROMPT" "$RUN_NAME"
@@ -925,8 +966,8 @@ run_provider() { # NAME: runs the build with that provider; sets CRC, KILLED, OU
       [ -z "$KILLED" ] || return 0
       # the result is the JSON between the last two marker lines of the run's output, a file of the host's. Only
       # `status: SUCCESS` with exit 0 is a finished run; its `response` is the last message the Hinder line is read from
-      res="$(awk '/^AGY-RESULT-BEGIN$/ {on=1; buf=""; next} /^AGY-RESULT-END$/ {on=0; next} on {buf = buf $0 "\n"} END {printf "%s", buf}' "$OUT" 2>/dev/null || true)"
-      st="$(printf '%s' "$res" | jq -r 'if type == "object" then (.status // "" | tostring) else "" end' 2>/dev/null | tail -n 1 || true)"
+      res="$(agy_json "$OUT")"
+      st="$(agy_status "$res")"
       if [ "$CRC" = 0 ] && [ "$st" = SUCCESS ]; then
         printf '%s' "$res" | jq -r '.response // "" | tostring' > "$LAST" 2>/dev/null || rm -f "$LAST"
       else
@@ -953,7 +994,8 @@ run_build() { # PROMPT NAME: sets PROVIDER_OUT=1 when every provider is out. Cal
   # who built is what the outcome, the commit and the PR say; a Gemini build is marked `Built-by: agy`, which is what
   # keeps a Gemini review from counting on it (bin/model-review, the merge workflow)
   BUILT_BY="Codex CLI ($RUN_MODEL)"; USED_MODEL="$RUN_MODEL"
-  if [ "$PROVIDER_USED" = agy ]; then BUILT_BY="agy ($AGY_MODEL)"; USED_MODEL="$AGY_MODEL"; fi
+  # ANY_AGY only for a run whose work is kept: agy stopped on its quota is reset, and what Codex then builds is Codex's
+  if [ "$PROVIDER_USED" = agy ]; then BUILT_BY="agy ($AGY_MODEL)"; USED_MODEL="$AGY_MODEL"; ANY_AGY=1; fi
 }
 wait_out() { # every provider is out before a run finished: no outcome, the order stays pending, one waiting comment
   local iso
@@ -1121,6 +1163,13 @@ guard_ok() {
   if [ -z "$TOKEN" ]; then GUARD_REASON="guard: no token to scan for"; return 1; fi
   if grep -aqF -f <(printf '%s\n' "$TOKEN") "$DIFF" || grep -aqE 'github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}' "$DIFF"; then
     GUARD_REASON="guard: the diff contains a GitHub token"; return 1
+  fi
+  if [ -n "$AGY_HOME" ]; then
+    agy_secrets > "$DIFF.agy" || { GUARD_REASON="guard: could not read agy's sign-in to scan for"; return 1; }
+    if { [ -s "$DIFF.agy" ] && grep -aqF -f "$DIFF.agy" "$DIFF"; } || grep -aqE "$AGY_SHAPES" "$DIFF"; then
+      rm -f "$DIFF.agy"; GUARD_REASON="guard: the diff contains agy's Google sign-in"; return 1
+    fi
+    rm -f "$DIFF.agy"
   fi
   if [ "$BOX" = 1 ]; then
     # a link the container made that points out of the repo would be followed by whoever checks the branch out next

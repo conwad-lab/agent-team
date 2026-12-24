@@ -9,7 +9,8 @@
 # Adding a backend: a name in provider_known, a pattern row in provider_quota, a run function in the caller, and
 # optionally `provider_precheck_<name>`, defined by the caller: a function that returns 1 when the provider is not to be
 # called before any model call, 0 otherwise. `agy` (story AF1) is known here; the poller alone can run it, in its
-# container, and defines its pre-check from `agy usage` (provider_usage_left below reads that text).
+# container, and defines its pre-check from `agy usage` (provider_usage_left below reads that text). provider_own_dir
+# is the one check, for the poller and the installer, that a sign-in directory is not the host's own.
 
 provider_now() { echo "${PROVIDER_NOW:-$(date +%s)}"; }
 
@@ -143,6 +144,53 @@ provider_usage_left() {
     | { if [ -n "${2:-}" ]; then grep -Ei -- "$2" || true; else cat; fi; } \
     | { grep -Eo '[0-9]{1,3}([.,][0-9]+)?[[:space:]]*%' || true; } | sed -E 's/[.,][0-9]+//; s/[^0-9]//g' \
     | awk '$1 <= 100 { if (min == "" || $1 + 0 < min) min = $1 + 0 } END { if (min != "") print min }'
+}
+
+# provider_own_dir DIR [new]: print the real path of DIR when DIR may hold a sign-in of the container's own; return 1
+# when it may not, or when it cannot be resolved. The path is resolved first (cd, pwd -P), so a symlink, a doubled
+# slash and a `..` are judged by where they lead, and the caller copies and mounts the path printed here, never the
+# text it was given. Refused: a relative path, `/`, the home folder or a parent of it, and anything that is, or lies
+# under, the host's own ~/Library (the Keychains), ~/.gemini or ~/.codex. Two paths are the same when they are one
+# directory (-ef, which also holds on a case-insensitive disk) or differ only in case. With `new` DIR need not be
+# there yet: its nearest existing parent is resolved and the rest, plain names only, is put back on.
+provider__same() {
+  [ "$1" -ef "$2" ] && return 0
+  [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
+}
+provider_own_dir() {
+  local d="${1:-}" rest="" r h p x
+  case "$d" in /*) ;; *) return 1 ;; esac
+  if [ "${2:-}" = new ]; then
+    while [ ! -d "$d" ]; do
+      case "$d" in */) d="${d%/}"; [ -n "$d" ] || return 1; continue ;; esac
+      if [ -e "$d" ] || [ -L "$d" ]; then return 1; fi          # a file, or a link that leads nowhere
+      x="${d##*/}"
+      case "$x" in ""|.|..) return 1 ;; esac
+      rest="/$x$rest"; d="${d%/*}"; [ -n "$d" ] || d=/
+    done
+  fi
+  r="$(cd "$d" 2>/dev/null && pwd -P)" || return 1
+  case "$r" in /*) ;; *) return 1 ;; esac
+  r="${r%/}$rest"
+  [ -n "$r" ] || return 1
+  case "$r" in *[:,]*|*'
+'*) return 1 ;; esac
+  h="$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P)" || return 1
+  case "$h" in /?*) ;; *) return 1 ;; esac
+  p="$h"
+  while :; do                                                    # the home folder, or a parent of it
+    if provider__same "$p" "$r"; then return 1; fi
+    if [ "$p" = / ]; then break; fi
+    p="${p%/*}"; [ -n "$p" ] || p=/
+  done
+  p="$r"
+  while [ "$p" != / ]; do                                        # the host's own, or anything under it
+    for x in Library .gemini .codex; do
+      if provider__same "$p" "$h/$x"; then return 1; fi
+    done
+    p="${p%/*}"; [ -n "$p" ] || p=/
+  done
+  printf '%s\n' "$r"
 }
 
 # provider_cool NAME OUTFILE: start the cooldown after a quota hit and print the epoch the provider is back. The end
