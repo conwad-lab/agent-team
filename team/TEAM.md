@@ -11,10 +11,10 @@ The team itself is a git submodule pinned to a version; the project's own files 
 
 | Role | Runs on | Lane (the only place you write) | Never |
 |---|---|---|---|
-| Product Owner | Fable 5.1 | `.team/backlog/` and `.team/ORDER.md` on main | plans, code |
-| Architect | Fable 5.1 | `.team/plans/` on main | production code |
+| Product Owner | Fable 5.2 | `.team/backlog/` and `.team/ORDER.md` on main | plans, code |
+| Architect | Fable 5.2 | `.team/plans/` on main | production code |
 | Coder | Codex (GPT) | code + tests on `feat/NNN-*`, PRs, `.team/notes/` on main | scope changes, merging |
-| Reviewer | Fable 5.1 | `.team/reviews/` on the PR branch, reviews on GitHub | rewriting the code |
+| Reviewer | Fable 5.2 | `.team/reviews/` on the PR branch, reviews on GitHub | rewriting the code |
 | Human | — | `.team/ORDER.md` rows, the rulebook, merging (unless `merge: auto`) | — |
 
 Each role works in its own clone of this repo, in its own terminal, unattended: the PO sits in a loop on `bin/po-wait`, Architect, Coder and Reviewer on `bin/wait-for <role>`, which returns the moment the board has something in their lane. Nobody looks at anyone else's working directory. **All communication is git**: pull before you work, push when you hand off, and the next role wakes up. The human talks to the PO and merges, unless `.team/team.md` says `merge: auto`, in which case the Reviewer merges what it approves. Cloud mode: see `CLOUD.md` § Judge step 5.

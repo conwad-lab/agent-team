@@ -1,6 +1,6 @@
 ---
 name: agent-team
-description: A multi-model agent team — Product Owner, Architect and Reviewer on Claude (Fable 5.1), Coder on Codex (GPT) — that lives in the project as a pinned git submodule and works from separate clones, one terminal per role, coordinating only through git. /agent-team init sets up the workspace, /agent-team status shows the board, /agent-team upgrade bumps the pinned version.
+description: A multi-model agent team — Product Owner, Architect and Reviewer on Claude (Fable 5.2), Coder on Codex (GPT) — that lives in the project as a pinned git submodule and works from separate clones, one terminal per role, coordinating only through git. /agent-team init sets up the workspace, /agent-team status shows the board, /agent-team upgrade bumps the pinned version.
 argument-hint: "init [--name project] | status | upgrade"
 disable-model-invocation: true
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep
@@ -13,10 +13,10 @@ One repo, one clone per role, one terminal per clone. All communication is git. 
 ```
 <workspace>/
 ├── team          launcher: ./team po | architect | coder [N] | reviewer | status | log | add coder
-├── po/           clone · Product Owner · Fable 5.1 · writes .team/backlog/  on main
-├── architect/    clone · Architect     · Fable 5.1 · writes .team/plans/    on main
+├── po/           clone · Product Owner · Fable 5.2 · writes .team/backlog/  on main
+├── architect/    clone · Architect     · Fable 5.2 · writes .team/plans/    on main
 ├── coder/        clone · Coder         · Codex     · code on feat/NNN-*, PRs, .team/notes/
-└── reviewer/     clone · Reviewer      · Fable 5.1 · .team/reviews/ on the PR branch + gh pr review
+└── reviewer/     clone · Reviewer      · Fable 5.2 · .team/reviews/ on the PR branch + gh pr review
 ```
 
 Inside every clone:

@@ -1,7 +1,7 @@
 # agent-team
 
 A Claude Code skill that runs a multi-model agent team on a GitHub repo:
-Product Owner, Architect and Reviewer on Claude (Fable 5.1), Coder on Codex (GPT).
+Product Owner, Architect and Reviewer on Claude (Fable 5.2), Coder on Codex (GPT).
 
 This is Conny Wadbro's fork of [fltman/agent-team](https://github.com/fltman/agent-team): unattended roles under a tmux supervisor, a work order (`.team/ORDER.md`), project settings in `AGENTS.md` § Team settings, review as a numbered dialogue with escalation, seats, and a watchdog.
 The team lives **in the project** as a pinned git submodule. One clone per role, one terminal per clone, all communication through git. Status is derived, never written. The human merges.

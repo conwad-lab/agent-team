@@ -4,10 +4,10 @@ human: {{HUMAN}}
 project: {{PROJECT_NAME}}
 
 models:
-  product-owner: claude-fable-5-1
-  architect: claude-fable-5-1
+  product-owner: claude-fable-5-2
+  architect: claude-fable-5-2
   coder: codex (GPT)
-  reviewer: claude-fable-5-1
+  reviewer: claude-fable-5-2
 
 # One seat = one human's subscriptions; every commit carries `Seat: <name>`.
 seats:
