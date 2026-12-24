@@ -162,4 +162,20 @@ check "S1: 32 minutes ago still means tomorrow" 'tod "2026-12-20 19:32:30" "7:00
 check "S1: across midnight: 11:59 PM read at 00:00:20 is yesterday's, just passed" 'tod "2026-12-21 00:00:20" "11:59 PM"; [ "$(provider_reset_epoch "$T/s")" = $(ep "2026-12-21 00:00:00" +%s) ]'
 check "S1: a time ahead stays ahead, a minute past it" 'tod "2026-12-20 19:32:30" "7:40 PM"; [ "$(provider_reset_epoch "$T/s")" = $(ep "2026-12-20 19:41:00" +%s) ]'
 unset PROVIDER_NOW
+
+# N6/N7: the day of a clock change is one calendar day (a 23 or 25 hour day), the time of day is read on its date.
+# Needs the Europe/Stockholm zone; a host without it skips these.
+epz() { TZ="$1" date -d "$2" +%s 2>/dev/null || TZ="$1" date -j -f '%Y-%m-%d %H:%M:%S' "$2" +%s; }
+if [ "$(TZ=Europe/Stockholm date -d '2027-07-01 12:00' +%z 2>/dev/null || TZ=Europe/Stockholm date -j -f '%Y-%m-%d %H:%M:%S' '2027-07-01 12:00:00' +%z 2>/dev/null)" = "+0200" ]; then
+  dst() { # NOW-LOCAL "TIME" EXPECTED-LOCAL
+    export TZ=Europe/Stockholm; PROVIDER_NOW="$(epz Europe/Stockholm "$1")"; export PROVIDER_NOW
+    printf 'try again at %s.\n' "$2" > "$T/d"; got="$(provider_reset_epoch "$T/d")"; want="$(( $(epz Europe/Stockholm "$3") + 60 ))"; [ "$got" = "$want" ]
+  }
+  check "N6: 25-hour day: 7:30 PM named the evening before is the next evening, not a minute away" 'dst "2026-10-24 20:00:00" "7:30 PM" "2026-10-25 19:30:00"'
+  check "N6: 23-hour day: 7:30 PM named the evening before is the next evening" 'dst "2027-03-27 20:00:00" "7:30 PM" "2027-03-28 19:30:00"'
+  check "N7: 23-hour day: 11:59 PM read just after midnight is just passed, not 23 hours on" 'dst "2027-03-28 00:00:20" "11:59 PM" "2027-03-27 23:59:00"'
+  check "N7: 25-hour day: 11:59 PM read just after midnight is just passed" 'dst "2026-10-25 00:00:20" "11:59 PM" "2026-10-24 23:59:00"'
+  check "N6: on the 25-hour day itself, 11:00 PM read at 23:30 is tomorrow's" 'dst "2026-10-25 23:30:00" "11:00 PM" "2026-10-26 23:00:00"'
+  export TZ=UTC; unset PROVIDER_NOW
+fi
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

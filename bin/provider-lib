@@ -58,6 +58,11 @@ provider_quota() {
   esac
 }
 
+# provider__date EPOCH: the local calendar date YYYY-MM-DD (GNU, then BSD date)
+provider__date() { LC_ALL=C date -d "@$1" +%Y-%m-%d 2>/dev/null || LC_ALL=C date -r "$1" +%Y-%m-%d 2>/dev/null || true; }
+# provider__at DATE TIME: the epoch of "HH:MM:SS AM" on that local date (GNU, then BSD date)
+provider__at() { LC_ALL=C date -d "$1 $2" +%s 2>/dev/null || LC_ALL=C date -j -f '%Y-%m-%d %I:%M:%S %p' "$1 $2" +%s 2>/dev/null || true; }
+
 # provider_parse_clock TEXT: the epoch of "Dec 22nd, 2026 12:21 AM" or "7:32 PM" (local time; a time of day that has
 # passed today means tomorrow). Nothing when TEXT is neither.
 provider_parse_clock() {
@@ -69,17 +74,20 @@ provider_parse_clock() {
     e="$(LC_ALL=C date -d "$t" +%s 2>/dev/null || LC_ALL=C date -j -f '%b %d, %Y %I:%M:%S %p' "$t" +%s 2>/dev/null || true)"
   elif printf '%s' "$t" | grep -Eq '^[0-9]{1,2}:[0-9]{2} ?[AaPp][Mm]$'; then
     t="$(printf '%s' "$t" | sed -E 's/^([0-9]{1,2}:[0-9]{2}) ?([AaPp][Mm])$/\1:00 \2/')"
-    # today is the date of NOW (PROVIDER_NOW in tests), in local time, not the host's own clock
-    d="$(LC_ALL=C date -d "@$now" +%Y-%m-%d 2>/dev/null || LC_ALL=C date -r "$now" +%Y-%m-%d 2>/dev/null || true)"
-    e="$(LC_ALL=C date -d "$d $t" +%s 2>/dev/null || LC_ALL=C date -j -f '%Y-%m-%d %I:%M:%S %p' "$d $t" +%s 2>/dev/null || true)"
-    # a time that passed under 10 minutes ago is "just passed" (the minute-precise reset the caller is racing), not tomorrow:
-    # kept as it is, so the cooldown falls back; the same across midnight ("11:59 PM" read at 00:00 is yesterday's)
-    if [[ "$e" =~ ^[0-9]+$ ]]; then
-      if [ "$e" -le "$now" ]; then
-        [ $(( now - e )) -lt 600 ] || e=$(( e + 86400 ))
-      elif [ $(( e - now )) -gt $(( 86400 - 600 )) ]; then
-        e=$(( e - 86400 ))
-      fi
+    # today is the date of NOW (PROVIDER_NOW in tests), in local time, not the host's own clock. Yesterday's and tomorrow's
+    # dates come from noon today plus or minus a day (noon is never next to a clock change), so a 23 or 25 hour day is
+    # still one calendar day, and the time of day is read on that date
+    d="$(provider__date "$now")"
+    local noon dy dt ey e0 e1
+    noon="$(provider__at "$d" '12:00:00 PM')"
+    if [[ "$noon" =~ ^[0-9]+$ ]]; then
+      dy="$(provider__date $(( noon - 86400 )))"; dt="$(provider__date $(( noon + 86400 )))"
+      ey="$(provider__at "$dy" "$t")"; e0="$(provider__at "$d" "$t")"; e1="$(provider__at "$dt" "$t")"
+      # a time that passed under 10 minutes ago is "just passed" (the minute-precise reset the caller is racing), not
+      # tomorrow: kept as it is, so the cooldown falls back; the same across midnight ("11:59 PM" read at 00:00 is yesterday's)
+      if [[ "$ey" =~ ^[0-9]+$ ]] && [ "$ey" -le "$now" ] && [ $(( now - ey )) -lt 600 ]; then e="$ey"
+      elif [[ "$e0" =~ ^[0-9]+$ ]] && [ $(( now - e0 )) -lt 600 ]; then e="$e0"
+      else e="$e1"; fi
     fi
   else
     return 0

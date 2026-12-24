@@ -37,6 +37,15 @@ What this does not protect against, said plainly, on a host **without** containe
 - **A fix round** that finds every provider out ends as a bounce that keeps the work, like any other failed round.
 - **Add a provider.** A name in `provider_known`, a row in `provider_quota`, a branch in the poller's `run_provider`, and optionally `provider_precheck_<name>` (returns 1 when the provider is spent before any model call, e.g. `agy usage`).
 
+## Local loops
+
+The role loops on the Mac mini (`bin/local/role-loop.sh`, `bin/local/gate.sh`) source `bin/provider-local`, which sits on `bin/provider-lib` and shares the poller's cooldown files in `WORK_DIR`, so a quota the poller found is a quota for the loops and the other way round.
+
+- **Quota.** After a failed Codex run `provider_hit codex OUTFILE` reads the same `ERROR:` line as the poller and starts the cooldown. The loop then calls `provider_hold codex`: a wait in the shell with no model running, checked every `PROVIDER_WAIT_POLL` seconds (default 300), that returns when the reset time has passed. No role ever waits with a model running.
+- **Alerts.** `PROVIDER_ALERT_CMD` (the loops' ntfy sender, topic read from the environment) gets one message when the quota is spent and one when it is back; not repeated for the same end time.
+- **Coder.** When Codex is cooling the Coder does not switch provider: `provider_handoff REPO ISSUE ORDERFILE` leaves its order to the poller as a `codex-cli: build` comment with the `codex-cli` label, once (not when a build or fix order is already the newest `codex-cli:` comment, nor for an order handed over before). The poller has the provider list and, from story AF, agy in its container; agy does not run in the local loops.
+- **Architect and Reviewer** wait until Codex is back; who reviews meanwhile is decided separately.
+
 ## Container
 
 `CODEX_CONTAINER=1` in the host's config (the mini; § Install step 4). The default, `0`, is § Rules as they read.
