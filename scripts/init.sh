@@ -54,7 +54,7 @@ echo "agent-team $SKILL_VERSION — project: $NAME, human: $HUMAN, workspace: $W
 echo
 bash "$SKILL_DIR/scripts/scaffold.sh" --name "$NAME" --human "$HUMAN" --version "$SKILL_VERSION"
 
-git config user.name "Product Owner (Fable 5.1)"
+git config user.name "Product Owner (Fable 5.2)"
 if [ -n "$(git status --porcelain)" ]; then
   git add -A
   git -c user.name="$HUMAN" commit -q -m "team: scaffold agent team ($SKILL_VERSION)
@@ -68,7 +68,7 @@ fi
 
 # sibling clones
 echo
-for r in "architect|Architect (Fable 5.1)" "coder|Coder (Codex)" "reviewer|Reviewer (Fable 5.1)"; do
+for r in "architect|Architect (Fable 5.2)" "coder|Coder (Codex)" "reviewer|Reviewer (Fable 5.2)"; do
   IFS='|' read -r folder author <<< "$r"
   if [ -d "$WS/$folder" ]; then echo "exists: $folder/ (left alone)"; continue; fi
   git clone -q --recurse-submodules "$URL" "$WS/$folder" 2>&1 | grep -v -e 'cloned an empty' -e 'nonexistent ref' || true

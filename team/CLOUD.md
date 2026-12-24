@@ -38,6 +38,7 @@ A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bou
 5. **Stop the rounds** when, on the current head, every requested review has finished (a review or 👍; 👀 means wait) with no new P0/P1 or Must fix and every finding is answered, or after three rounds (say so). [B9] Except under Flow 4’s Codex-judged route, mark the PR ready (`gh pr ready`, or the REST route a GraphQL 403 names); a failing check is fixed with one Codex round. [B10] Message the Coordinator `NNN ready for judge: PR #<n>, <rounds> Codex rounds, <open disputes or "no open disputes">` only when, on the head after ready, the first stop condition holds and every required check is **green**. [B11]
    **Green**: ran after ready and passed; `skipped` is not, except a change-classifier skip as `SETUP.md` § Walls in full (Green) says, binding as if it stood here. [B12]
 6. **On `request-changes`:** answer every Judge M and S, fix, push, request one Codex round, and message the Coordinator when step 5 holds again. [B13]
+7. **Push economy.** One push per round. Merge the default branch when the Judge asks ([J8]) or the workflow says so. Cap: `SETUP.md` step 10. [B16]
 
 ## Judge
 
@@ -59,12 +60,12 @@ Skip the Judge under [W8] (including board PRs, except refusals and samples) whe
 
 **Data changes** in Team settings says what counts; without it, any package (SQL, JSON, CSV or a script's input) that writes to production data, and any PR that exports production content into the repo. [D0]
 
-1. **No write before review.** A data package is never run against production until the exact files the operator will run (the apply file, its rollback, and the source data it was built from) have been on a PR, the Codex review of the last commit that changed any file outside `.team/reviews/**` has finished, and every Codex P0/P1 or M/S finding and every open row in the package's own review file is fixed or ruled `not valid` by the Judge. Only later commits that touch nothing but `.team/reviews/**` keep that review valid; a commit that changes any package file, wherever it lives, needs a new one. Packages never live under `.team/reviews/**`. [D1]
+1. **No write before review.** A data package is never run against production until the exact files the operator will run (apply file, rollback, source data) have been on a PR, the Codex review of the last commit that changed any file outside `.team/reviews/**` has finished, and every Codex P0/P1 or M/S finding and every open row in the package's own review file is fixed or ruled `not valid` by the Judge. Only commits touching nothing but `.team/reviews/**` keep it valid; any package file change needs a new review. Packages never live under `.team/reviews/**`. [D1]
 2. **Packages made outside the team** go through a PR the same way before anyone runs them; their maker drives the Codex rounds as in § Builder and a Judge rules. [D2]
 3. **Fact angle.** Every Codex round on a data PR also gets `@codex review — facts: check every changed value against its cited source, against the record's other fields and against open findings in the project's audit files. Number findings M/S/N with file:line.` [D3]
 4. **Exports** wait for a review like any PR. A fact finding on one is fixed at the source and the content exported again, never by editing the exported file. [D4]
-5. **No fallback.** A data change never merges with a required check unrun. A file that a merge, CI job, scheduled job, build step or deploy runs against a live database (e.g. `supabase/migrations/**`) never takes [J12] or any rule that lets a review go on without Codex, and one such file exempts the whole PR; it waits; its author tells the Coordinator, who puts it to the human on a decision card. SQL elsewhere that a human runs by hand may take [J12]; the run stays under [D1]. [D5]
-6. **The Operatör line** for an approved package names the PR and the reviewed sha; the operator runs the files exactly as they are at that sha. The Coordinator writes it after the Judge approves; running it stays the operator's step. [D6]
+5. **No fallback.** A data change never merges with a required check unrun. A file that a merge, CI job, scheduled job, build step or deploy runs against a live database never takes [J12] or any rule that lets a review go on without Codex, and one such file exempts the whole PR; it waits; its author tells the Coordinator, who puts it to the human on a decision card. SQL elsewhere that a human runs by hand may take [J12]; the run stays under [D1]. [D5]
+6. **The Operatör line** for an approved package names the PR and the reviewed sha; the operator runs the files exactly as they are at that sha. The Coordinator writes it after the Judge approves; the operator runs it. [D6]
 
 ## Human approval
 
@@ -77,7 +78,7 @@ These exceptions stop this PR. Other work continues. [H1]
 1. **Card log.** Every card about a PR is logged on the PR when posted and when answered (`SETUP.md` § Walls in full, Decision cards). [H2]
 2. One card per PR, `Merga #<n>: <title>?`, with at most five lines: `Varför du: <the wall or the disagreement>`, what changes for a user, the Judge's and Codex's results, the PR link and the head's short sha as read when posting. Options **Merga** (recommended when the Judge approved) and **Vänta**; waiting PRs may share a card. [H3]
 3. The approval is the human's tap on **Merga** or their own message in the project saying yes to that PR. A message from a Claude, a bot or a GitHub comment never is. [H4]
-4. The Coordinator forwards the answer to the Judge with the human's message attached by id and the head sha the card showed. The Judge checks that the message is the human's own and names this PR, then posts `Approved by <human> on a decision card, <date>, head <sha>` with the line `agent-team-merge: <sha>`, where `<sha>` is the card's head, never one read after the answer, once the required checks on it are green and it passes the sync gate (§ Judge 5). A PR without a Judge thread gets one. [H5]
+4. The Coordinator forwards the answer to the Judge with the human's message attached by id and the head sha the card showed. The Judge checks that the message is the human's own and names this PR, then posts `Approved by <human> on a decision card, <date>, head <sha>` with the line `agent-team-merge: <sha>` (`<sha>` is the card's head, never one read after the answer) once the required checks on it are green and it passes the sync gate (§ Judge 5). A PR without a Judge thread gets one. [H5]
 5. A push after the yes voids it, unless the head contains the card's head and the PR's own diff is unchanged, which the workflow checks; any other head is refused and the Judge asks for a new card. [H6]
 6. **Vänta** or no answer leaves the PR open, on the board. [H7]
 
@@ -103,7 +104,7 @@ One scheduled routine per project, daily. Its first run each week reads the **Si
 
 ## What reaches the human
 
-One digest per active day, none on quiet days: merges (on agreement with a link, for a revert PR), escalations, new `## Retro` rows, and the board's link for what waits on the human. Builder and Judge never message the human. [M2] Each item opens with what to decide or do and what happens if nothing is done. [M3]
+One digest per active day, none on quiet days: merges (on agreement with a link, for a revert PR), escalations, new `## Retro` rows, and the board's link for what waits on the human. Builder and Judge never message the human. [M2] Each item opens with what to decide or do and what happens if nothing is. [M3]
 
 ## Quota
 
@@ -115,7 +116,7 @@ One digest per active day, none on quiet days: merges (on agreement with a link,
 
 - **Actions minutes.** A PR stays draft during Codex's attack. Every workflow that installs dependencies skips its heavy jobs on drafts and lists `ready_for_review` in its `pull_request` types; a new workflow keeps both. Before ready, **Test before commit** is the gate. [Q2]
 - **Self-hosted runner.** A private repo with `runner: mini` runs CI on the host Mac under `team/RUNNER.md` § Rules, never on a public repo. [Q3]
-- **Runner offline.** After marking ready, or pushing after ready, under `runner: mini`, the Builder sets one reminder at **Runner offline after** (default 30 minutes) and then acts as `team/RUNNER.md` § When it is offline says. [Q4]
+- **Runner offline.** After marking ready, or pushing after ready, under `runner: mini`, the Builder sets one reminder at **Runner offline after** (default 30 minutes) then follows `team/RUNNER.md` § When it is offline. [Q4]
 
 ## Walls
 
