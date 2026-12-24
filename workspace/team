@@ -4,7 +4,7 @@
 #   ./team po                start the Product Owner (talk to this one)
 #   ./team architect         start the Architect
 #   ./team coder [N]         start the Coder (N=2 → coder-2/)
-#   ./team reviewer [N]      start the Reviewer (Fable 5.1)
+#   ./team reviewer [N]      start the Reviewer (Fable 5.2)
 #   ./team add coder|reviewer   clone another coder-N/ or reviewer-N/
 #   ./team status            the board (derived from git + GitHub)
 #   ./team log               recent team activity across all roles
@@ -35,10 +35,10 @@ BIN=".claude/skills/agent-team/bin"
 folder_for() { local role="$1" n="${2:-}"; if [ -n "$n" ] && [ "$n" != "1" ]; then echo "$role-$n"; else echo "$role"; fi; }
 author_for() {
   case "$1" in
-    po) echo "Product Owner (Fable 5.1)" ;;
-    architect) echo "Architect (Fable 5.1)" ;;
+    po) echo "Product Owner (Fable 5.2)" ;;
+    architect) echo "Architect (Fable 5.2)" ;;
     coder) echo "Coder (Codex)" ;;
-    reviewer) echo "Reviewer (Fable 5.1)" ;;
+    reviewer) echo "Reviewer (Fable 5.2)" ;;
   esac
 }
 
