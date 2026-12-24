@@ -993,7 +993,7 @@ mergedh() { grep -q "^api -X PUT repos/o/r/pulls/7/merge -f sha=$H -f merge_meth
 
 stale; run "$CARD
 agent-team-merge: $S"
-mergedh && said "the card's yes named $S" && [ "$(cat "$FAKE/rc")" = 0 ] && ok "card yes, newer head, own diff the same: merges the head, says which sha the yes named" || nok "stale card yes merges"
+mergedh && grep -q "commit_message=Merged by agent-team-merge: head $H, card's yes on $S" "$FAKE/calls" && said "the card's yes named $S" && [ "$(cat "$FAKE/rc")" = 0 ] && ok "card yes, newer head, own diff the same: merges the head, says which sha the yes named" || nok "stale card yes merges"
 
 stale; run "agent-team-merge: $S"
 ! mergedh && ! merged && said "not the pinned $S" && ok "newer head without a card line: still refused" || nok "newer head without a card"

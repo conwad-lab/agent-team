@@ -103,7 +103,7 @@ jobs:
                 fi
                 rows+="$fn"$'\t'"$st"$'\t'"$pv"$'\t'"$bs"$'\t'"$pb"$'\t'"$md"$'\n'
               done <<<"$o"
-              sort -u <<<"$rows"
+              printf '%s' "$rows" | LC_ALL=C sort -u
             }
             od=$(own "$sha") || refuse "could not read the PR's own diff at the pinned $sha, or it has a file GitHub shows no patch for: a new head needs a new verdict"
             nd=$(own "$head") || refuse "could not read the PR's own diff at the head $head, or it has a file GitHub shows no patch for: a new head needs a new verdict"
@@ -144,7 +144,9 @@ jobs:
               [ "${codex:-0}" -gt 0 ] || [ "${carded:-0}" -gt 0 ] || refuse "no Codex comment, review or 👍 on the PR (a usage-limit reply, the status summary or a setup notice is not a review) and no 'Approved by <human> on a decision card' line"
               ;;
           esac
-          if ! out=$(gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f sha="$sha" -f merge_method=squash 2>&1); then
+          # a later head under a card's yes merges with fixed text: commit messages pushed after the yes (an empty commit saying `Closes #n`) never reach main
+          extra=(); [ -z "$moved" ] || extra=(-f commit_title="$title (#$PR)" -f commit_message="Merged by agent-team-merge: head $sha, card's yes on $pinned")
+          if ! out=$(gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f sha="$sha" -f merge_method=squash "${extra[@]}" 2>&1); then
             refuse "GitHub refused the merge: $(tr '\n' ' ' <<<"$out" | cut -c1-300)"
           fi
           if [ "$head_repo" = "$REPO" ]; then
