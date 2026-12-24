@@ -119,6 +119,11 @@ case "$mode" in
   proof)    echo hi > hello.txt; mkdir -p tests; echo 'test -f hello.txt' > tests/hello.test.sh; printf 'Hinder: inga\n' > "$last" ;;
   planedit) echo hi > hello.txt; mkdir -p tests; echo 'test -f hello.txt' > tests/hello.test.sh
             printf '\n## Work order\nProof: tests/hello.test.sh — touch %s/PWNED3\n' "$ST" > .team/plans/001-x.md; printf 'Hinder: inga\n' > "$last" ;;
+  quota)    echo junk > junk.txt; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
+  quotatime) printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at 7:32 PM.\n'; exit 1 ;;
+  quotalock) touch "$(git rev-parse --git-path index.lock)"; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
+  redrate)  echo hi > hello.txt; printf 'FAIL tests/api.test.js\n  AssertionError: expected 429 Too Many Requests\n  rate limit reached (fixture)\n'; exit 7 ;;
+  okquota)  echo hi > hello.txt; echo "note: you could hit your usage limit later"; printf 'Hinder: inga\n' > "$last" ;;
   fixonly)  echo again >> hello.txt; printf -- '- M1: fixed\n\nHinder: inga\n' > "$last" ;;
 esac
 C
@@ -460,6 +465,62 @@ sed -i.bak 's/^RUN_LIMIT_SEC=60/RUN_LIMIT_SEC=4/' "$CONF"; s0=$(date +%s); tick;
 sed -i.bak 's/^RUN_LIMIT_SEC=4/RUN_LIMIT_SEC=60/' "$CONF"
 check "hanging Proof: bounced at the time limit, quickly, branch kept on GitHub" 'last_comment | grep -q "^Reason: time limit .* during Proof" && [ $((s1 - s0)) -lt 20 ] && remote_has feat/001-x && ! pgrep -f "sleep 30" >/dev/null'
 
+# ---- story AC1: a spent Codex quota is no bounce; the next provider, or a wait [V1]-[V3]
+# the quota line as Codex prints it (typographic apostrophe, local time): the claim is withdrawn, one waiting comment,
+# nothing bounced, no worktree or branch left, the provider cooling down
+reset quota; PROVIDER_NOW=1797800000 tick
+check "quota: rc 0, no outcome, claim withdrawn" '[ "$(cat $T/rc)" = 0 ] && ! bodies | grep -q "^codex-cli: \(done\|bounced\|blocked\)" && ! bodies | grep -q "^codex-cli: started"'
+check "quota: one waiting comment with the end time" '[ "$(bodies | grep -c "^codex-cli: waiting, all providers out until 2026-12-2")" = 1 ]'
+check "quota: cooldown file, no worktree, no cli branch, nothing pushed" '[ -f $T/work/.provider-out.codex ] && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && [ -d $T/work/repos/o_r ] && [ -z "$(git -C $T/work/repos/o_r branch --list "cli/*" 2>/dev/null)" ] && ! remote_has feat/001-x'
+# the next tick while it cools: Codex is not called, nothing is posted
+n_before="$(grep -c codex $ST/order)"; len_before="$(jq length $ST/comments_5.json)"; echo ok > $ST/mode; PROVIDER_NOW=1797800100 tick
+check "cooling: no second call, no comment" '[ "$(grep -c codex $ST/order)" = "$n_before" ] && [ "$(jq length $ST/comments_5.json)" = "$len_before" ] && grep -q "is out until" $T/err'
+# the same end time again: no second waiting comment
+rm -f $T/work/.provider-out.codex; echo quota > $ST/mode; PROVIDER_NOW=1797800200 tick
+check "quota again with the same end time: no repeated waiting comment" '[ "$(bodies | grep -c "^codex-cli: waiting")" = 1 ] && [ "$(cat $T/work/.provider-hist.codex | cut -d" " -f1)" = 2 ]'
+# a waiting comment by someone outside ALLOW does not stand for ours
+jq '[.[] | select(.body | startswith("codex-cli: waiting")) | .user.login = "mallory"]' "$ST/comments_5.json" > "$T/w.json"
+jq --slurpfile w "$T/w.json" '[.[] | select((.body | startswith("codex-cli: waiting") | not) and (.body | startswith("codex-cli: started") | not))] + $w[0]' "$ST/comments_5.json" > "$T/c2.json" && mv "$T/c2.json" "$ST/comments_5.json"
+rm -f $T/work/.provider-out.codex; echo quota > $ST/mode; PROVIDER_NOW=1797800300 tick
+check "a stranger's waiting comment does not suppress ours" '[ "$(jq "[.[] | select(.body | startswith(\"codex-cli: waiting\"))] | length" $ST/comments_5.json)" = 2 ] && [ "$(jq -r ".[-1].user.login" $ST/comments_5.json)" = conwad-lab ]'
+# a time of day alone ("try again at 7:32 PM") is read too
+reset quotatime; tick
+check "quota with a time of day only: waiting, cooling" '[ -f $T/work/.provider-out.codex ] && bodies | grep -q "^codex-cli: waiting, all providers out until 20" && ! bodies | grep -q "^codex-cli: bounced"'
+# the cooldown over: the order is built and the outcome names the provider
+echo 1 > $T/work/.provider-out.codex; echo ok > $ST/mode; PROVIDER_NOW=$(( $(date +%s) + 10 )) tick
+check "back after the cooldown: done, provider named, cooldown and history cleared" 'last_comment | head -1 | grep -qx "codex-cli: done" && last_comment | grep -qx "provider: codex" && ! last_comment | grep -q "^switched from" && [ ! -f $T/work/.provider-out.codex ] && [ ! -f $T/work/.provider-hist.codex ]'
+# a failed run that is not a quota still bounces and cools nothing; a quota phrase in a run that exits 0 is ignored
+reset crash; tick
+check "a crash without quota text: bounced, no cooldown" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && [ ! -f $T/work/.provider-out.codex ]'
+reset okquota; tick
+check "quota text in a run that finished: done" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ ! -f $T/work/.provider-out.codex ]'
+reset redrate; tick
+check "a build failure that only mentions 429 and a rate limit: bounced, no cooldown, no waiting" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && [ ! -f $T/work/.provider-out.codex ] && ! bodies | grep -q "^codex-cli: waiting"'
+reset ok; BUILD_PROVIDERS="codex *" tick
+check "a provider list with a glob: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "space-separated list of provider names" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
+reset ok; BUILD_PROVIDERS="  codex		codex  " tick
+check "tabs, several blanks and blanks at both ends are one separator" '[ "$(cat $T/rc)" = 0 ] && last_comment | head -1 | grep -qx "codex-cli: done"'
+# only the LEFT side of && / || (or a call under if/!) turns errexit off inside; "[ x ] && fix_round" is fine. grep -n puts the line number first
+GUARD='^[0-9]+:[[:space:]]*(if +|! +|while +)?(run_build|fix_round) .*(&&|\|\|)'
+check "the guard sees an indented run_build on the left of &&" 'printf "12:      run_build x && y\n" | grep -Eq "$GUARD"'
+check "the guard leaves a call on the right of && alone" '! printf "12:  [ \"\$N\" = 1 ] && fix_round a\n" | grep -Eq "$GUARD"'
+check "run_build and fix_round are never called on the left of && or || (errexit would be off inside)" '! grep -nE "(run_build|fix_round) " $SKILL/bin/codex-cli-poll | grep -Ev "^[0-9]+:[[:space:]]*#" | grep -Eq "$GUARD"'
+reset ok; BUILD_PROVIDERS=" " tick
+check "an empty provider list: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "BUILD_PROVIDERS is empty" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
+# an unknown provider in the list stops the poller with its name
+reset ok; BUILD_PROVIDERS="codex nonesuch" tick
+check "unknown provider: exit 2 naming it, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "nonesuch" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
+
+# every provider cooling: the chain engine is not run either (it would lay orders that get no waiting comment)
+rm -rf "$T/bin2"; cp -R "$SKILL/bin" "$T/bin2"; printf '#!/usr/bin/env bash\ntouch "$ST/chain_ran"\n' > "$T/bin2/codex-cli-chain"
+cp "$CONF" "$T/conf.chain"; echo CHAIN=1 >> "$T/conf.chain"
+reset ok; mkdir -p $T/work; echo 1797803600 > $T/work/.provider-out.codex
+PATH="$T/bin:$PATH" CODEX_CLI_ENV="$T/conf.chain" PROVIDER_NOW=1797800000 bash "$T/bin2/codex-cli-poll" > "$T/out" 2> "$T/err"; echo $? > "$T/rc"
+check "all providers cooling: CHAIN=1 does not run the chain engine, no call" '[ "$(cat $T/rc)" = 0 ] && [ ! -e $ST/chain_ran ] && grep -q "is out until" $T/err'
+rm -f $T/work/.provider-out.codex
+PATH="$T/bin:$PATH" CODEX_CLI_ENV="$T/conf.chain" PROVIDER_NOW=1797800000 bash "$T/bin2/codex-cli-poll" > "$T/out" 2> "$T/err"
+check "a provider available: CHAIN=1 runs the chain engine" '[ -e $ST/chain_ran ]'
+
 # 14 dry run posts nothing
 reset ok; tick --dry-run
 check "dry-run: names the order, posts nothing" 'grep -q "would take build order 1001 on o/r#5" $T/err && ! grep -q "^POST" $ST/calls'
@@ -739,6 +800,7 @@ case "$mode" in
         roundguard) mkdir -p .github; echo x > .github/bad ;;
         roundblocked) echo "Hinder: missing choice" > "$last"; exit 0 ;;
         roundsilent) exit 0 ;;
+        roundquota) printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
         roundgit) mkdir -p sub/.git ;;
       esac
     fi
@@ -808,6 +870,10 @@ tick
 check "container: a failing install is bounced as install failed with its output, Codex never called" 'last_comment | grep -q "^Reason: install failed" && last_comment | grep -q "no registry" && [ ! -e $ST/codex_args ] && ! remote_has feat/001-x'
 
 # Docker down, no sign-in file, a stalled run
+# the container's install failing with a 429 from the registry is an install failure, not Codex's quota (NOT_QUOTA)
+seed_line '- **Install:** `echo "npm ERR! 429 Too Many Requests"; exit 1`'; reset ok; tick
+check "container: an install that fails with a 429 is bounced as install failed, Codex is not cooled" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && last_comment | grep -q "^Reason: install failed" && [ ! -f $T/work/.provider-out.codex ] && ! bodies | grep -q "^codex-cli: waiting"'
+seed_undo
 reset ok; touch "$ST/docker_down"; tick
 check "container: Docker not answering is bounced as container host down, Codex never called" 'last_comment | grep -q "^Reason: container host down" && [ ! -e $ST/codex_args ] && ! runs >/dev/null'
 reset ok; mv "$T/home/.codex/auth.json" "$T/auth.away"; tick; mv "$T/auth.away" "$T/home/.codex/auth.json"
@@ -870,6 +936,12 @@ round_gate 'grep -qx 1 hello.txt || echo dirty > hello.txt'
 reset round; tick
 check "round: green but dirty retried" 'last_comment | grep -qx "codex-cli: done" && last_comment | grep -qx "Fix rounds: 1"'
 seed_undo
+# Codex's quota is spent in a fix round: the work is kept and pushed, the outcome is a bounce that says why, no waiting comment
+round_gate 'grep -qx 1 hello.txt || false'
+reset roundquota; tick
+check "round: quota spent in a fix round: bounced with the work kept, no waiting comment" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && last_comment | grep -q "^Reason: fix round 1: every provider is out (quota)" && remote_has feat/001-x && ! bodies | grep -q "^codex-cli: waiting" && [ -f $T/work/.provider-out.codex ]'
+rm -f $T/work/.provider-out.codex
+seed_undo
 reset round; plan_proof 'Proof: hello.txt — grep -qx 1 hello.txt'; tick
 check "round: red proof reruns both gates" 'last_comment | grep -qx "codex-cli: done" && [ "$(runs | grep -vc "codex exec")" = 4 ] && grep -q "The gate Proof is red" "$ST/prompt"'
 # Advance the fake clock only once the first gate runs.
@@ -908,6 +980,19 @@ check "installer --container: docker build of assets/codex-cli, then the image i
 touch "$ST/docker_nobuild"; (cd "$T" && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --container > "$T/instc" 2>&1); irc=$?
 check "installer --container, build fails: prints the one docker build line to run by hand" '[ "$irc" = 1 ] && grep -q "^  docker build --pull -t agent-team-codex-cli:latest .*assets/codex-cli$" $T/instc'
 check "the image: Node 22, Go, Python 3, git, jq and chromium; no gh, no sudo, not root" 'D="$SKILL/assets/codex-cli/Dockerfile"; grep -q "^FROM node:22" $D && grep -q "go.dev/dl" $D && grep -qw python3 $D && grep -qw jq $D && grep -qw chromium $D && grep -q "^USER codex$" $D && ! grep -v "^#" $D | grep -qwE "gh|sudo"'
+
+# every order that waits says so: a second repo's order too, not only the first one found (the watchdog reads each)
+setup3 ok; mkdir -p $T/work; echo 1797803600 > $T/work/.provider-out.codex; PROVIDER_NOW=1797800000 tick
+check "all out: each pending order, in both repos, gets one waiting comment and nothing is claimed" '[ "$(cat $T/rc)" = 0 ] && for iss in 5 6 7; do jq -e "[.[] | select(.body | startswith(\"codex-cli: waiting\"))] | length == 1" $ST/comments_$iss.json >/dev/null || exit 1; ! claimed $iss || exit 1; done'
+: > "$ST/calls"; PROVIDER_NOW=1797800100 tick
+check "all out, a second tick: no new comment on any issue" '[ "$(cat $T/rc)" = 0 ] && ! grep -q "^POST" $ST/calls'
+rm -f $T/work/.provider-out.codex
+# errexit stays on inside the chain: a git reset that fails after a quota hit stops the run (it is recovered by the next
+# tick), it is not skipped on the way to a waiting comment
+reset quotalock; PROVIDER_NOW=1797800000 tick
+check "a failing reset in the chain stops the poller, no waiting comment" '[ "$(cat $T/rc)" != 0 ] && ! bodies | grep -q "^codex-cli: waiting"'
+rm -f "$T"/work/wt/*/.git 2>/dev/null; true
+
 
 echo
 [ "$fail" = 0 ] && echo "all $n passed" || echo "FAILED"
