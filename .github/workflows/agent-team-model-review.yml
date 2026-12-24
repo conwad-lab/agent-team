@@ -38,7 +38,7 @@ jobs:
           [[ $PR =~ ^[0-9]+$ ]] && [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "pr must be a number and sha 40 hex"; exit 1; }
           [ "$(gh api "repos/$REPO/pulls/$PR" --jq .state)" = open ] || { echo "the PR is not open"; exit 1; }
           [ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" = "$SHA" ] || { echo "the head is not $SHA: review the new head"; exit 1; }
-          review=$(printf '%s' "$REVIEW") # trailing newlines off, as the merge job reads the text back
+          review=$(printf '%s' "$REVIEW" | tr -d '\r') # no carriage returns and no trailing newlines, as the merge job reads the text back
           [ "$(printf '%s' "$review" | sha256sum | cut -d' ' -f1)" = "$DIGEST" ] || { echo "the digest is not the text's"; exit 1; }
           [ "$(grep . <<<"$review" | tail -n 1)" = 'VERDICT: CLEAN' ] || [ "$(grep . <<<"$review" | tail -n 1)" = 'VERDICT: FINDINGS' ] || { echo "the text has no final VERDICT line"; exit 1; }
           body=$(printf '<!-- gemini-review-receipt:v1 -->\n**Reviewer:** Gemini Neon (agy on the host)\n**Reviewed commit:** `%s`\n**Run:** %s\n**Digest:** %s\n\n%s\n' "$SHA" "$RUN_ID" "$DIGEST" "$review")

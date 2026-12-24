@@ -595,19 +595,25 @@ jobs:
               vlist=$(awk -v c="$code" '$0 == c {f=1} f' <<<"$shas")
               pauthor=$(jq -r '.user.login // ""' <<<"$pr")
               if [ "$pauthor" = "$GEMINI_REVIEWER" ]; then gnote="; the Gemini reviewer account opened the PR"
-              elif grep -qiE 'built-by:[[:space:]]*(agy|gemini)|co-authored-by:.*gemini|^(agy|gemini)/' <<<"$(jq -r '(.body // ""), .head.ref' <<<"$pr")"$'\n'"$gcommits"; then
+              elif grep -qiE '^[[:space:]]*built-by:[[:space:]]*(agy|gemini)[[:space:]]*$|^[[:space:]]*co-authored-by:.*gemini|^(agy|gemini)/' <<<"$(jq -r '(.body // ""), .head.ref' <<<"$pr")"$'\n'"$gcommits"; then
                 gnote="; the PR was built by Gemini or agy, so Codex must review it"
               else
                 while IFS=$'\t' read -r gs gr gd gb; do
                   [ -n "$gs" ] && [ "$gs" != - ] || continue
                   gv=""; for c in $vlist; do [[ $c == "$gs"* ]] && gv=1; done
                   [ -n "$gv" ] || continue
-                  gtext=$(base64 -d <<<"$gb" | awk 'f {print} /^$/ {f=1}')
+                  gtext=$(base64 -d <<<"$gb" | tr -d '\r' | awk 'f {print} /^$/ {f=1}')
                   if [ "$GEMINI_REVIEWER" = 'github-actions[bot]' ]; then
                     { [ "$gr" != - ] && [ "$gd" != - ]; } || { gnote="; a github-actions[bot] receipt names no run or digest"; continue; }
                     [ "$(printf '%s' "$gtext" | sha256sum | cut -d' ' -f1)" = "$gd" ] || { gnote="; a receipt's digest is not its text's"; continue; }
-                    run=$(gh api "repos/$REPO/actions/runs/$gr" --jq '[.event, .head_branch, .path, .status, .conclusion, .display_title] | @tsv') || { echo "could not read run $gr"; exit 1; }
-                    [ "$run" = "workflow_dispatch"$'\t'"$defb"$'\t'".github/workflows/agent-team-model-review.yml"$'\t'"completed"$'\t'"success"$'\t'"agent-team-model-review PR $PR $gs $gd" ] || { gnote="; run $gr is not a finished dispatch of agent-team-model-review.yml on $defb for this PR, sha and text"; continue; }
+                    # a run that is gone or unreadable is no evidence, not an error: an old comment must not stop the job for good
+                    run=$(gh api "repos/$REPO/actions/runs/$gr" --jq '[.event, .head_branch, .path, .status, .conclusion, .display_title, (.actor.login // ""), (.triggering_actor.login // "")] | @tsv') || { gnote="; run $gr could not be read"; continue; }
+                    IFS=$'\t' read -r r1 r2 r3 r4 r5 r6 ra rt <<<"$run"
+                    [ "$r1"$'\t'"$r2"$'\t'"$r3"$'\t'"$r4"$'\t'"$r5"$'\t'"$r6" = "workflow_dispatch"$'\t'"$defb"$'\t'".github/workflows/agent-team-model-review.yml"$'\t'"completed"$'\t'"success"$'\t'"agent-team-model-review PR $PR $gs $gd" ] || { gnote="; run $gr is not a finished dispatch of agent-team-model-review.yml on $defb for this PR, sha and text"; continue; }
+                    # whoever started it is the owner or AGENT_ACCOUNT, never a bot: a PR branch's workflow cannot dispatch it as them
+                    for who in "$ra" "$rt"; do
+                      [ -n "$who" ] && { [ "$who" = "$OWNER" ] || { [ -n "${AGENT_ACCOUNT:-}" ] && [ "$who" = "$AGENT_ACCOUNT" ]; }; } || { gnote="; run $gr was started by $who, not by $OWNER${AGENT_ACCOUNT:+ or $AGENT_ACCOUNT}"; continue 2; }
+                    done
                   fi
                   if grep -qiE '\bP[01]\b|\b[MS][0-9]+\b' <<<"$gtext"; then gbad=1; continue; fi
                   case "$(grep . <<<"$gtext" | tail -n 1)" in

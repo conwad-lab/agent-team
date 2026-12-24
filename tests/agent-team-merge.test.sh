@@ -914,9 +914,9 @@ brec() { # $1 run id  $2 text  $3 sha  $4 digest override
   local d; d=$(printf '%s' "$2" | sha256sum | cut -d' ' -f1); d=${4:-$d}
   put repos/o/r/issues/7/comments "$(jq -n --arg r "$1" --arg d "$d" --arg t "$2" --arg s "$3" '[{id:31,user:{login:"github-actions[bot]"},body:("<!-- gemini-review-receipt:v1 -->\n**Reviewer:** Gemini Neon\n**Reviewed commit:** `" + $s + "`\n" + (if $r == "" then "" else "**Run:** " + $r + "\n" end) + "**Digest:** " + $d + "\n\n" + $t + "\n")}]')"
 }
-rrun() { # $1 run id  $2 text  [$3 event  $4 branch  $5 conclusion  $6 title override]
+rrun() { # $1 run id  $2 text  [$3 event  $4 branch  $5 conclusion  $6 title override  $7 actor  $8 triggering actor]
   local d; d=$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)
-  put repos/o/r/actions/runs/$1 "$(jq -n --arg e "${3:-workflow_dispatch}" --arg b "${4:-main}" --arg c "${5:-success}" --arg t "${6:-agent-team-model-review PR 7 $C $d}" '{event:$e,head_branch:$b,path:".github/workflows/agent-team-model-review.yml",status:"completed",conclusion:$c,display_title:$t}')"
+  put repos/o/r/actions/runs/$1 "$(jq -n --arg e "${3:-workflow_dispatch}" --arg b "${4:-main}" --arg c "${5:-success}" --arg t "${6:-agent-team-model-review PR 7 $C $d}" --arg a "${7:-o}" --arg g "${8:-${7:-o}}" '{event:$e,head_branch:$b,path:".github/workflows/agent-team-model-review.yml",status:"completed",conclusion:$c,display_title:$t,actor:{login:$a},triggering_actor:{login:$g}}')"
 }
 agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT"; GR="$BOTL" arun
 amerged && ok "a bot receipt bound to a successful dispatch of the receipt workflow counts" || { nok "bot receipt"; cat "$A/out"; }
@@ -938,8 +938,28 @@ agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main
 ! amerged && ok "forged: a run for another sha does not count" || nok "forged other sha"
 agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$GENUINE"; GR="$BOTL" arun
 ! amerged && ok "forged: a run whose title carries another digest does not count" || nok "forged run digest"
+# E: a run that is gone is no evidence, and no error: an old comment must not stop the job for good
 agreed_setup; brec 78 "$CLEANTXT" $C; GR="$BOTL" arun
-! amerged && [ "$(cat "$A/rc")" = 1 ] && ok "a run that cannot be read stops the job: unknown is not clean" || nok "bot run unreadable"
+! amerged && [ "$(cat "$A/rc")" = 0 ] && grep -q "could not be read" "$A/out" && ok "a deleted or expired run rejects the receipt without failing the job" || nok "bot run unreadable"
+agreed_setup; brec 78 "$CLEANTXT" $C; GR="$BOTL" arun
+! amerged && nocodex && ok "a receipt whose run is gone leaves the job waiting for a finished review" || nok "bot run gone waits"
+# C: who started the run
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" "github-actions[bot]"; GR="$BOTL" arun
+! amerged && grep -q "was started by github-actions\[bot\]" "$A/out" && ok "C: a run dispatched by a bot (a PR workflow with actions: write) does not count" || nok "bot actor"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" mallory mallory; GR="$BOTL" arun
+! amerged && grep -q "was started by mallory" "$A/out" && ok "C: a run started by another account does not count" || nok "other actor"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" o github-actions[bot]; GR="$BOTL" arun
+! amerged && ok "C: the triggering actor must be the owner too" || nok "triggering actor"
+agreed_setup; brec 77 "$CLEANTXT" $C; rrun 77 "$CLEANTXT" workflow_dispatch main success "" agent agent; AA=agent GR="$BOTL" arun
+amerged && ok "C: AGENT_ACCOUNT may have started the run" || { nok "agent account actor"; cat "$A/out"; }
+# D: carriage returns in the comment
+agreed_setup; put repos/o/r/issues/7/comments "$(jq -n --arg b $'<!-- gemini-review-receipt:v1 -->\r\n**Reviewed commit:** `2222222`\r\n\r\nM1 real defect\r\nVERDICT: CLEAN\r\n' '[{id:30,user:{login:"gem"},body:$b}]')"; GR=gem arun
+! amerged && asaid "Gemini left a P0/P1 or M/S finding" && ok "D: a CRLF receipt is read in full: its finding blocks" || nok "crlf finding"
+agreed_setup; put repos/o/r/issues/7/comments "$(jq -n --arg b $'<!-- gemini-review-receipt:v1 -->\r\n**Reviewed commit:** `2222222`\r\n\r\nNo findings.\r\nVERDICT: CLEAN\r\n' '[{id:30,user:{login:"gem"},body:$b}]')"; GR=gem arun
+amerged && ok "D: a clean CRLF receipt counts" || { nok "crlf clean"; cat "$A/out"; }
+# G: a PR that quotes the rule is not a Gemini build
+agreed_setup; mrec gem; put repos/o/r/pulls/7 "{\"state\":\"open\",\"draft\":false,\"merged\":false,\"body\":\"The rule says \`Built-by: agy\` marks a Gemini build\",\"head\":{\"sha\":\"$H\",\"ref\":\"bump\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"ref\":\"main\"}}"; GR=gem arun
+amerged && ok "G: a PR that quotes the Built-by rule is not a Gemini build" || { nok "quoted built-by"; cat "$A/out"; }
 
 grep -q "startsWith(github.event.comment.body, 'Gemini review posted, head ')" "$WF" && ok "auto: the host's 'Gemini review posted' comment wakes the job" || nok "auto: gemini wake"
 
