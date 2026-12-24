@@ -10,6 +10,6 @@
 <!-- Filled before the Judge request (CLOUD.md [B8]). bin/watch --estimates counts the Codex rounds above and the hours from PR to merge itself.
      parts: only when the plan has `## Parts` (team/PARTS.md [P5]); none when the Agent tool could not run them. -->
 built-by: codex | codex-cli | claude | codex->claude | codex-cli->claude
-model: <the model id the Builder thread ran, e.g. claude-opus-5-5>
+model: <the model id the Builder thread ran, e.g. claude-opus-5-6>
 parts: <n> taken, <n> rebuilt — <reason per rebuilt part> | none
 missed: <one line on what the plan's Estimate missed, or nothing>

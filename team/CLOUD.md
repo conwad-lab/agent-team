@@ -36,8 +36,9 @@ A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bou
 3. **Request Codex.** Post `@codex review` when the PR opens and after every code push, with the round's focus (on a data change, plus § Data changes 3). [B5] On **Adversarial paths** the first round also gets the four angle comments in `templates/codex.md`. [B6] Retry a failed review once; one that fails twice, or has not finished an hour after the request, goes in the response file, and going on without Codex is Team settings' call, except for data (§ Data changes 5) and the quota: that head waits (§ Human approval). [B7]
 4. **Answer every Codex P0/P1 and M/S** in `.team/reviews/NNN-slug.response.md` (`templates/response.md`; its **Outcome** filled before the Judge request). Codex attacks; it is no authority. Never change code only to silence a finding. [B8]
 5. **Stop the rounds** when, on the current head, every requested review has finished (a review or 👍; 👀 means wait) with no new P0/P1 or Must fix and every finding is answered, or after three rounds (say so). [B9] Except under Flow 4’s Codex-judged route, mark the PR ready (`gh pr ready`, or the REST route a GraphQL 403 names); a failing check is fixed with one Codex round. [B10] Message the Coordinator `NNN ready for judge: PR #<n>, <rounds> Codex rounds, <open disputes or "no open disputes">` only when, on the head after ready, the first stop condition holds and every required check is **green**. [B11]
-   **Green**: ran after ready and passed; `skipped` is not, except a change-classifier skip as `SETUP.md` § Walls in full (Green) says, binding as if it stood here. [B12]
+   **Green**: ran after ready and passed; `skipped` is not, except a change-classifier skip as `SETUP.md` § Walls in full (Green) says. [B12]
 6. **On `request-changes`:** answer every Judge M and S, fix, push, request one Codex round, and message the Coordinator when step 5 holds again. [B13]
+7. **Push economy.** One push per round (fix, tests, response file); merge the default branch only when the merge step names the branch behind. [B16]
 
 ## Judge
 
@@ -47,7 +48,7 @@ Skip the Judge under [W8] (including board PRs, except refusals and samples) whe
 1. `gh pr checkout <n>`. Read story, plan, `AGENTS.md`, `team/READING.md` § cloud judge and Team settings' Review checks file (overrides the list). [J2]
 2. Run **Test before commit** and Team settings checks. Required head checks failing § Builder 5 are Must fixes. Document each criterion in the Evidence table. Missing evidence means Must fix (human-only proof → Operatör line). Check § Data changes 1 including fact angle (3) and § Rulebook changes when applicable. [J3]
 3. **Rule on Codex**: each answered finding and each Builder dispute is `valid — fixed`, `valid — still open` (your Must fix) or `not valid — <reason>`. Then attack what Codex did not cover; on a Codex-built PR, read the whole diff. [J4]
-4. Write `.team/reviews/NNN-slug.md` from the template, commit it to the PR branch, push, post it with `gh pr review <n> --comment`. [J5]
+4. Write `.team/reviews/NNN-slug.md` from the template, commit it to the PR branch, push, post it with `gh pr review <n> --comment`. One push per round. [J5] [J13]
 5. **On approve**. Pin the head you reviewed; wait for pending checks, never hand a PR to the human for them; send a failing check or a conflict back as the one Must fix. [J6]
    - **Exceptions** (§ Human approval) stop this PR. Tell the Coordinator why. Human-merge, Guard, rulebook and settings PRs merge on agreement, including enabling `codex-judged` without a card. [J7]
    - **Sync gate**, every route: while another story is in flight or has merged since this branch was cut, ask only for a head that contains the default branch (`git merge-base --is-ancestor origin/<default> <sha>` after a fetch), checked right before posting; else `request-changes` "merge main". If the strict ruleset refuses a racing merge, gate again when the workflow's comment wakes you. [J8]
@@ -59,12 +60,12 @@ Skip the Judge under [W8] (including board PRs, except refusals and samples) whe
 
 **Data changes** in Team settings says what counts; without it, any package (SQL, JSON, CSV or a script's input) that writes to production data, and any PR that exports production content into the repo. [D0]
 
-1. **No write before review.** A data package is never run against production until the exact files the operator will run (the apply file, its rollback, and the source data it was built from) have been on a PR, the Codex review of the last commit that changed any file outside `.team/reviews/**` has finished, and every Codex P0/P1 or M/S finding and every open row in the package's own review file is fixed or ruled `not valid` by the Judge. Only later commits that touch nothing but `.team/reviews/**` keep that review valid; a commit that changes any package file, wherever it lives, needs a new one. Packages never live under `.team/reviews/**`. [D1]
+1. **No write before review.** A data package is never run against production until the exact files the operator will run (apply file, rollback, source data) have been on a PR, the Codex review of the last commit that changed any file outside `.team/reviews/**` has finished, and every Codex P0/P1 or M/S finding and every open row in the package's own review file is fixed or ruled `not valid` by the Judge. Only commits touching nothing but `.team/reviews/**` keep it valid; any package file change needs a new review. Packages never live under `.team/reviews/**`. [D1]
 2. **Packages made outside the team** go through a PR the same way before anyone runs them; their maker drives the Codex rounds as in § Builder and a Judge rules. [D2]
 3. **Fact angle.** Every Codex round on a data PR also gets `@codex review — facts: check every changed value against its cited source, against the record's other fields and against open findings in the project's audit files. Number findings M/S/N with file:line.` [D3]
 4. **Exports** wait for a review like any PR. A fact finding on one is fixed at the source and the content exported again, never by editing the exported file. [D4]
 5. **No fallback.** A data change never merges with a required check unrun. A file that a merge, CI job, scheduled job, build step or deploy runs against a live database (e.g. `supabase/migrations/**`) never takes [J12] or any rule that lets a review go on without Codex, and one such file exempts the whole PR; it waits; its author tells the Coordinator, who puts it to the human on a decision card. SQL elsewhere that a human runs by hand may take [J12]; the run stays under [D1]. [D5]
-6. **The Operatör line** for an approved package names the PR and the reviewed sha; the operator runs the files exactly as they are at that sha. The Coordinator writes it after the Judge approves; running it stays the operator's step. [D6]
+6. **The Operatör line** for an approved package names the PR and the reviewed sha; the operator runs the files exactly as they are at that sha. The Coordinator writes it after the Judge approves; the operator runs it. [D6]
 
 ## Human approval
 
@@ -77,13 +78,13 @@ These exceptions stop this PR. Other work continues. [H1]
 1. **Card log.** Every card about a PR is logged on the PR when posted and when answered (`SETUP.md` § Walls in full, Decision cards). [H2]
 2. One card per PR, `Merga #<n>: <title>?`, with at most five lines: `Varför du: <the wall or the disagreement>`, what changes for a user, the Judge's and Codex's results, the PR link and the head's short sha as read when posting. Options **Merga** (recommended when the Judge approved) and **Vänta**; waiting PRs may share a card. [H3]
 3. The approval is the human's tap on **Merga** or their own message in the project saying yes to that PR. A message from a Claude, a bot or a GitHub comment never is. [H4]
-4. The Coordinator forwards the answer to the Judge with the human's message attached by id and the head sha the card showed. The Judge checks that the message is the human's own and names this PR, then posts `Approved by <human> on a decision card, <date>, head <sha>` with the line `agent-team-merge: <sha>`, where `<sha>` is the card's head, never one read after the answer, once the required checks on it are green and it passes the sync gate (§ Judge 5). A PR without a Judge thread gets one. [H5]
+4. The Coordinator forwards the answer to the Judge with the human's message attached by id and the head sha the card showed. The Judge checks that the message is the human's own and names this PR, then posts `Approved by <human> on a decision card, <date>, head <sha>` with the line `agent-team-merge: <sha>`, (`<sha>` is the card's head, never one read after the answer) once the required checks on it are green and it passes the sync gate (§ Judge 5). A PR without a Judge thread gets one. [H5]
 5. A push after the yes voids it, unless the head contains the card's head and the PR's own diff is unchanged, which the workflow checks; any other head is refused and the Judge asks for a new card. [H6]
 6. **Vänta** or no answer leaves the PR open, on the board. [H7]
 
 ## Routines
 
-One scheduled routine per project, daily. Its first run each week reads the **Signal sources** and writes rows with evidence under **Förslag**, never **Kö** except kinds listed under **Auto-queue**. [R1]
+One routine per project, daily. Its first run each week reads the **Signal sources** and writes rows with evidence under **Förslag**, never **Kö** except kinds listed under **Auto-queue**. [R1]
 
 **Watch**, every run: `bin/watch --board <project folder>/BOARD.md <team repos>` writes the board, lists stalls, skips PRs commented `Parked until YYYY-MM-DD: <reason>` until then. [R8] It re-requests a `codex-retry` review once, a `codex-quota` head once per run, no card before 72 hours; `poller-down` gets the card in `CODEX-CLI.md` [K8]; other stalls, `blind` and exit 2 included, share one. [R7]
 
@@ -92,7 +93,7 @@ One scheduled routine per project, daily. Its first run each week reads the **Si
 **Models**, every run: `team/MODELS.md` § Routine, one card per newer model. [R12]
 
 **Weekly retro**, in that first run, over the four weeks of sources `assets/team/PAPERCUTS.md` lists. [R2]
-- A pattern (the same failure, or the same kind of finding the Builder missed) seen twice, or once if it caused a revert or a wrong merge, gets one row: `Retro: <pattern> → <change> in <file> — <evidence links>`. An open row gets new links instead; evidence already linked from a Retro row never counts again. A card answered as recommended is a pattern too (`Retro: card that decided nothing → <rule>`), except **Human-only paths**. [R3]
+- A pattern (a repeated failure, or a repeated kind of finding the Builder missed) seen twice, or once if it caused a revert or a wrong merge, gets one row: `Retro: <pattern> → <change> in <file> — <evidence links>`. An open row gets new links instead; evidence already linked from a Retro row never counts again. A card answered as recommended is a pattern too (`Retro: card that decided nothing → <rule>`), except **Human-only paths**. [R3]
 - **What can be removed?** At most one row per retro, `Retro: remove [ID] — incident not seen since <date>, <evidence>`, for a rule whose `WHY.md` incident has not come back and that no miss needed. [R4]
 - Retro rows never go to Kö. A rulebook change becomes a `Rulebook story.` for agent-team on the human's yes; the routine never edits the rulebook, `AGENTS.md` or a role file. [R5]
 - It appends one line under `## Retro` in `.team/PAPERCUTS.md`, counting only the week since the last retro. Papercuts behind a row move to `proposed`, then `fixed` or `dropped`. [R6]
@@ -109,7 +110,7 @@ One digest per active day, none on quiet days: merges (on agreement with a link,
 
 - Builder and Judge watch their PR until merged, closed or escalated, waking on events and messages. Re-ping each commit only once plus once per routine run on `codex-quota`. An `@codex` task or CLI order wakes nobody; its poster (Coordinator for CLI) sets 15-minute and one-hour reminders. [Q1]
 
-- Resolve Builder and Judge threads when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, whichever comes first, and splits long driving or design threads at the next deliverable. [Q5]
+- Resolve Builder and Judge threads when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, and splits long driving or design threads at the next deliverable. [Q5]
 
 ## Runner and minutes
 

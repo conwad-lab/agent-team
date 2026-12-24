@@ -211,7 +211,7 @@ jobs:
           b64() { gh api "repos/$REPO/contents/$1?ref=$2" --jq .content | base64 -d; }
           has() { # 0: the path exists at the ref (a file answers a JSON object, a directory an array); 1: gh's own "Not Found (HTTP 404)"; anything else stops the run
             # gh puts the JSON body on stdout (no line end) and its error line on stderr: keep them apart. A bad ref answers "No commit found for the ref (HTTP 404)" and stops here;
-            # a directory where a file is expected (or the reverse) is the caller's to check
+            # it says that the path exists, not whether it is a file or a directory: a caller that needs one kind reads the content itself
             local out ef err rc=0
             ef=$(mktemp) || { echo "could not tell whether $1 exists at $2"; exit 1; }
             out=$(gh api "repos/$REPO/contents/$1?ref=$2" --jq type 2>"$ef") || rc=$?
@@ -252,7 +252,7 @@ jobs:
           if ! agents=$(b64 AGENTS.md "$defb"); then
             # no AGENTS.md is Auto-merge off, not an error; any other failure is one
             err=$(gh api "repos/$REPO/contents/AGENTS.md?ref=$defb" 2>&1 >/dev/null) || true # not in a pipe: pipefail
-            if grep -q 'HTTP 404' <<<"$err"; then
+            if grep -qxF 'gh: Not Found (HTTP 404)' <<<"$err"; then
               echo "no AGENTS.md on $defb, so no Auto-merge: release, rules, agreed or codex-judged; nothing to do"; exit 0
             fi
             echo "could not read AGENTS.md on $defb"; exit 1
