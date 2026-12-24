@@ -6,6 +6,9 @@
 #   bin/codex-cli-install --dry-run     print what it would do and the plist it would write; changes nothing
 #   bin/codex-cli-install --container   after the install: build the container image (assets/codex-cli/Dockerfile) and
 #                                       turn container mode on in the config, the image pinned by its id (§ Container)
+#   bin/codex-cli-install --agy         after --container: build the image with agy in it, let the human sign agy in
+#                                       INSIDE the container (never the Keychain), and run the trial `codex-cli-poll
+#                                       --agy-check`. It does not put agy in BUILD_PROVIDERS (§ Providers, agy)
 #
 # It checks codex, gh, git and jq, that `codex login status` is a ChatGPT sign-in, lists old local Codex loops and
 # offers to stop them, stores the fine-grained token in the login Keychain (typed into `security`'s own prompt, never
@@ -15,13 +18,14 @@
 # se.agent-team.tools-update job (03:30: update codex, agy and claude, then bin/models; team/MODELS.md).
 set -euo pipefail
 
-MODE=install
+MODE=install; WITH_AGY=0
 case "${1:-}" in
   --dry-run) MODE=dry ;;
   --uninstall) MODE=uninstall ;;
   --container) MODE=container ;;
+  --agy) MODE=container; WITH_AGY=1 ;;
   "") ;;
-  *) echo "usage: codex-cli-install [--dry-run | --uninstall | --container]" >&2; exit 2 ;;
+  *) echo "usage: codex-cli-install [--dry-run | --uninstall | --container | --agy]" >&2; exit 2 ;;
 esac
 
 LABEL=se.agent-team.codex-cli
@@ -81,9 +85,23 @@ if [ "$MODE" = container ]; then
   [ -f "$SRC/assets/codex-cli/Dockerfile" ] || die "ingen Dockerfile i $SRC/assets/codex-cli."
   TAG=agent-team-codex-cli:latest
   CODEX_V="$(codex --version 2>/dev/null < /dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
-  BUILD_LINE="docker build --pull -t $TAG --build-arg CODEX_VERSION=${CODEX_V:-latest} $SRC/assets/codex-cli"
+  # agy is in the image when this is --agy, or when an earlier --agy wrote AGY_HOME (a plain --container keeps it)
+  # shellcheck disable=SC1090
+  AGY_HOME_V="$( (. "$CONF"; printf '%s' "${AGY_HOME:-}") 2>/dev/null || true)"
+  AGY_ARG=""
+  if [ "$WITH_AGY" = 1 ] || [ -n "$AGY_HOME_V" ]; then AGY_ARG=" --build-arg AGY=1"; fi
+  if [ "$WITH_AGY" = 1 ]; then
+    grep -q '^CODEX_CONTAINER=1$' "$CONF" || die "containerläget är inte på. Kör raden med --container först: agy körs bara i containern."
+    [ -n "$AGY_HOME_V" ] || AGY_HOME_V="$HOME/.config/agent-team/agy-home"
+    case "${AGY_HOME_V%/}" in
+      /|"${HOME%/}"|"${HOME%/}/Library"|"${HOME%/}/Library/"*|"${HOME%/}/.gemini"|"${HOME%/}/.gemini/"*|*[:,]*)
+        die "AGY_HOME ($AGY_HOME_V) får inte vara hemmappen, ~/Library eller ~/.gemini: det ska vara en egen mapp som bara containerns agy-inloggning skriver i." ;;
+    esac
+  fi
+  BUILD_LINE="docker build --pull -t $TAG --build-arg CODEX_VERSION=${CODEX_V:-latest}$AGY_ARG $SRC/assets/codex-cli"
   say "Bygger avbilden (några minuter första gången): $BUILD_LINE"
-  if ! docker build --pull -t "$TAG" --build-arg "CODEX_VERSION=${CODEX_V:-latest}" "$SRC/assets/codex-cli"; then
+  # shellcheck disable=SC2086
+  if ! docker build --pull -t "$TAG" --build-arg "CODEX_VERSION=${CODEX_V:-latest}" $AGY_ARG "$SRC/assets/codex-cli"; then
     say "Bygget gick inte. Kör den här raden för hand, och sedan installationsraden med --container igen:"
     say "  $BUILD_LINE"
     exit 1
@@ -95,6 +113,35 @@ if [ "$MODE" = container ]; then
   say "✓ containerläge på: CODEX_CONTAINER=1, CODEX_IMAGE=$IMAGE_ID i $CONF"
   say "  Codex, installationen och testerna körs nu i containern, med nät och utan token, Keychain och hemmapp."
   say "  Stänga av: sätt CODEX_CONTAINER=0 i $CONF."
+  if [ "$WITH_AGY" = 1 ]; then
+    # the sign-in is made by agy itself inside the container and kept in a file in AGY_HOME: no keyring exists there,
+    # and nothing of the host's Keychain or its own ~/.gemini is mounted, now or in a run
+    mkdir -p "$AGY_HOME_V"; chmod 700 "$AGY_HOME_V"
+    { grep -v -E '^AGY_HOME=' "$CONF" || true; printf 'AGY_HOME="%s"\n' "$AGY_HOME_V"; } > "$CONF.new"
+    chmod 600 "$CONF.new"; mv "$CONF.new" "$CONF"
+    # shellcheck disable=SC1090
+    BOX_USER="$( (. "$CONF"; printf '%s' "${CODEX_CONTAINER_USER:-1000:1000}") )"
+    say ""
+    say "agy loggas in I CONTAINERN (inte i nyckelringen). Inloggningen sparas i $AGY_HOME_V."
+    LOGIN_LINE="docker run --rm -it --pull never --user $BOX_USER --cap-drop ALL --security-opt no-new-privileges -v $AGY_HOME_V:/home/codex/.gemini $IMAGE_ID env TZ=UTC GEMINI_FORCE_FILE_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=1 agy login --no-browser"
+    if ! ( : < /dev/tty ) 2>/dev/null; then
+      say "Ingen terminal här. Logga in för hand med den här raden och kör sedan --agy igen:"
+      say "  $LOGIN_LINE"
+    elif [ "$(ask 'Logga in agy i containern nu? Den skriver ut en länk; öppna den, logga in med Google och klistra in koden. (j/n)' j)" = j ]; then
+      docker run --rm -it --pull never --user "$BOX_USER" --cap-drop ALL --security-opt no-new-privileges \
+        -v "$AGY_HOME_V:/home/codex/.gemini" "$IMAGE_ID" \
+        env TZ=UTC GEMINI_FORCE_FILE_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=1 agy login --no-browser < /dev/tty \
+        || say "Inloggningen avslutades med fel; provet nedan säger om den ändå finns."
+    fi
+    say ""
+    say "Provet (bygger inget, postar inget): inloggning, kvot och en fråga till modellen, allt i containern."
+    if "$SRC/bin/codex-cli-poll" --agy-check; then
+      say "✓ agy fungerar i containern. Den är INTE påslagen: lägg till den sist i BUILD_PROVIDERS i $CONF (BUILD_PROVIDERS=\"codex agy\") när du vill att Gemini bygger medan Codex-kvoten är slut."
+    else
+      say "✗ agy är inte redo i containern. Låt BUILD_PROVIDERS stå som den är och skicka utskriften ovan till koordinatorn."
+    fi
+    exit 0
+  fi
   say ""
   say "Provkörning (skriver inget):"
   "$SRC/bin/codex-cli-poll" --dry-run --container || true
@@ -147,7 +194,7 @@ REPOS="$(ask 'Repon' "$TEAM_REPOS")"
 OLD_MODELS=""; OLD_MODEL=""; OLD_MAX=""; OLD_FREE=""; OLD_BOX=""; OLD_PROV=""; OLD_COOL=""
 if [ -f "$CONF" ]; then
   # container mode's lines (--container wrote them, or the human) are carried over as they stand
-  OLD_BOX="$(grep -E '^(CODEX_CONTAINER|CODEX_IMAGE|CODEX_CONTAINER_LIMITS|CODEX_CONTAINER_USER|CODEX_EGRESS|CODEX_EFFORT)=' "$CONF" || true)"
+  OLD_BOX="$(grep -E '^(CODEX_CONTAINER|CODEX_IMAGE|CODEX_CONTAINER_LIMITS|CODEX_CONTAINER_USER|CODEX_EGRESS|CODEX_EFFORT|AGY_HOME|AGY_MODEL|AGY_MIN_LEFT|AGY_USAGE_MATCH|AGY_USAGE_TTL_MIN|AGY_LIMIT_MIN|AGY_FLAGS)=' "$CONF" || true)"
   # shellcheck disable=SC1090
   OLD_MAX="$( (. "$CONF"; printf '%s' "${MAX_RUNS:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090

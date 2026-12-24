@@ -75,4 +75,12 @@ PROVIDER_NOW=$NOW
 rm -rf "$WORK_DIR"/.provider-*; : > "$ST/alerts"; provider_hit codex "$T/q"; provider_notify_back codex
 check "still cooling: no 'back' alert" '[ "$(alerts | grep -c "quota is back")" = 0 ]'
 
+# N5 (#96): the two markers of a stop that ended over a week ago are removed once both exist; a newer stop's stay
+PROVIDER_NOW=$NOW; rm -rf "$WORK_DIR"/.provider-*; : > "$ST/alerts"; provider_hit codex "$T/q"
+PROVIDER_NOW=$(( NOW + 1000 )); provider_notify_back codex
+check "markers of a fresh stop are kept (no second alert)" '[ "$(ls -d "$WORK_DIR"/.provider-alert.codex.* | wc -l | tr -d " ")" = 2 ]'
+PROVIDER_NOW=$(( NOW + 9 * 86400 )); provider_notify_back codex
+check "markers of a stop that ended over a week ago are removed, without a new alert" '[ -z "$(ls -d "$WORK_DIR"/.provider-alert.codex.* 2>/dev/null)" ] && [ "$(alerts | wc -l | tr -d " ")" = 2 ]'
+PROVIDER_NOW=$NOW
+
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

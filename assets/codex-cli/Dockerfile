@@ -6,6 +6,8 @@ FROM node:22-bookworm-slim
 
 ARG GO_VERSION=1.27.5
 ARG CODEX_VERSION=latest
+# 1 = also install agy (Antigravity CLI) for the `agy` provider; `bin/codex-cli-install --agy` builds with it (§ Providers, agy)
+ARG AGY=0
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -36,4 +38,8 @@ ENV HOME=/home/codex \
     CI=1
 
 USER codex
+# agy from Google's own installer, as the container's user, into ~/.local/bin (on PATH above). Its sign-in is not in the
+# image: the poller mounts a copy of the one `agy login` made in this container (AGY_HOME) at ~/.gemini for each run.
+RUN mkdir -p /home/codex/.gemini \
+ && if [ "$AGY" = 1 ]; then curl -fsSL https://antigravity.google/cli/install.sh | bash && test -x /home/codex/.local/bin/agy; fi
 WORKDIR /work

@@ -35,6 +35,11 @@ provider_notify_back() {
     [ -d "$d" ] || continue
     e="${d##*.out-}"
     provider_alert "$1" back "$e" "$1: quota is back, $(provider_iso "$(provider_now)") (${LOOP_NAME:-local loop})"
+    # a stop that ended over a week ago, told as out and as back, needs its two markers no longer (rmdir: only our own
+    # empty directories; a marker another loop removes first is no error)
+    if [[ "$e" =~ ^[0-9]+$ ]] && [ $(( $(provider_now) - e )) -gt 604800 ] && [ -d "$(provider_alert_mark "$1" back "$e")" ]; then
+      rmdir "$d" "$(provider_alert_mark "$1" back "$e")" 2>/dev/null || true
+    fi
   done
   return 0
 }
