@@ -7,7 +7,7 @@ New models reach the team on the human's yes, within two days of a tool offering
 One file per project, `MODELS.md` in the project folder (beside `BOARD.md`), which the routine and the human both read. The project instruction names the file instead of listing ids, so a yes is one edit there. One line per role:
 
 ```
-- light: claude-sonnet-5-5 — since 2026-11-16 — Conny on card "Modellval"
+- light: claude-sonnet-5-6 — since 2026-12-24 — Conny on a decision card
 - standard: claude-opus-5-6 — since 2026-12-24 — Conny (project thread)
 - strongest: claude-fable-5-2 — since 2026-11-16 — Conny on card "Modellval"
 - astra: gpt-6-astra — since 2026-11-18 — codex-cli install
