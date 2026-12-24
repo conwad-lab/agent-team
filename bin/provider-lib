@@ -105,8 +105,10 @@ provider_cool() {
     end=$(( now + mins * 60 ))
   fi
   # written aside and moved in: a reader on another run never sees a half-written file (and removes it as damaged)
-  printf '%s\n' "$end" > "$(provider_out_file "$name").$$" && mv -f "$(provider_out_file "$name").$$" "$(provider_out_file "$name")"
-  printf '%s %s\n' "$n" "$now" > "$h.$$" && mv -f "$h.$$" "$h"
+  # the history first: a disk that fills between the two leaves a counted hit and no cooldown, never a cooldown the next
+  # hit does not double; a temp file that could not be moved is removed
+  { printf '%s %s\n' "$n" "$now" > "$h.$$" && mv -f "$h.$$" "$h"; } || { rm -f "$h.$$"; return 1; }
+  { printf '%s\n' "$end" > "$(provider_out_file "$name").$$" && mv -f "$(provider_out_file "$name").$$" "$(provider_out_file "$name")"; } || { rm -f "$(provider_out_file "$name").$$"; return 1; }
   echo "$end"
 }
 

@@ -121,6 +121,7 @@ case "$mode" in
             printf '\n## Work order\nProof: tests/hello.test.sh — touch %s/PWNED3\n' "$ST" > .team/plans/001-x.md; printf 'Hinder: inga\n' > "$last" ;;
   quota)    echo junk > junk.txt; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
   quotatime) printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at 7:32 PM.\n'; exit 1 ;;
+  quotalock) touch "$(git rev-parse --git-path index.lock)"; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
   okquota)  echo hi > hello.txt; echo "note: you could hit your usage limit later"; printf 'Hinder: inga\n' > "$last" ;;
   fixonly)  echo again >> hello.txt; printf -- '- M1: fixed\n\nHinder: inga\n' > "$last" ;;
 esac
@@ -960,6 +961,20 @@ check "installer --container: docker build of assets/codex-cli, then the image i
 touch "$ST/docker_nobuild"; (cd "$T" && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --container > "$T/instc" 2>&1); irc=$?
 check "installer --container, build fails: prints the one docker build line to run by hand" '[ "$irc" = 1 ] && grep -q "^  docker build --pull -t agent-team-codex-cli:latest .*assets/codex-cli$" $T/instc'
 check "the image: Node 22, Go, Python 3, git, jq and chromium; no gh, no sudo, not root" 'D="$SKILL/assets/codex-cli/Dockerfile"; grep -q "^FROM node:22" $D && grep -q "go.dev/dl" $D && grep -qw python3 $D && grep -qw jq $D && grep -qw chromium $D && grep -q "^USER codex$" $D && ! grep -v "^#" $D | grep -qwE "gh|sudo"'
+
+# every order that waits says so: a second repo's order too, not only the first one found (the watchdog reads each)
+setup3 ok; mkdir -p $T/work; echo 1797803600 > $T/work/.provider-out.codex; PROVIDER_NOW=1797800000 tick
+check "all out: each pending order, in both repos, gets one waiting comment and nothing is claimed" '[ "$(cat $T/rc)" = 0 ] && for iss in 5 6 7; do jq -e "[.[] | select(.body | startswith(\"codex-cli: waiting\"))] | length == 1" $ST/comments_$iss.json >/dev/null || exit 1; ! claimed $iss || exit 1; done'
+: > "$ST/calls"; PROVIDER_NOW=1797800100 tick
+check "all out, a second tick: no new comment on any issue" '[ "$(cat $T/rc)" = 0 ] && ! grep -q "^POST" $ST/calls'
+rm -f $T/work/.provider-out.codex
+# errexit stays on inside the chain: a git reset that fails after a quota hit stops the run (it is recovered by the next
+# tick), it is not skipped on the way to a waiting comment
+reset quotalock; PROVIDER_NOW=1797800000 tick
+check "a failing reset in the chain stops the poller, no waiting comment" '[ "$(cat $T/rc)" != 0 ] && ! bodies | grep -q "^codex-cli: waiting"'
+rm -f "$T"/work/wt/*/.git 2>/dev/null; true
+check "fix rounds: no gate call stands on the left of &&" '! grep -E "^[[:space:]]*fix_round .*&&" "$SKILL/bin/codex-cli-poll"'
+
 
 echo
 [ "$fail" = 0 ] && echo "all $n passed" || echo "FAILED"

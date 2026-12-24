@@ -68,7 +68,7 @@ CODEX_FIX_ROUNDS="${CODEX_FIX_ROUNDS-3}"
 if [[ "$CODEX_FIX_ROUNDS" =~ ^0*([0-5])$ ]]; then CODEX_FIX_ROUNDS="${BASH_REMATCH[1]}"
 elif [[ "$CODEX_FIX_ROUNDS" =~ ^[0-9]+$ ]]; then CODEX_FIX_ROUNDS=5
 else CODEX_FIX_ROUNDS=0; fi
-FIX_MAX=0; FIX_N=0
+FIX_MAX=0; FIX_N=0; FIX_AGAIN=0
 CODEX_IMAGE="${CODEX_IMAGE:-}"                                   # the image id `docker build` gave, sha256:...
 CODEX_CONTAINER_LIMITS="${CODEX_CONTAINER_LIMITS:---memory 8g --cpus 4 --pids-limit 4096}"
 CODEX_CONTAINER_USER="${CODEX_CONTAINER_USER:-1000:1000}"        # never root
@@ -358,14 +358,16 @@ $SIGN"
   done
 fi
 
-# every provider of the build list is cooling down after a spent quota: no order is claimed and no chain order is laid until one is back
+# every provider of the build list is cooling down after a spent quota: no chain order is laid and no order is claimed
+# until one is back (the orders that wait get their waiting comment below)
+ALL_OUT=0
 if [ -z "$(provider_pick "$BUILD_PROVIDERS")" ]; then
+  ALL_OUT=1
   until_e="$(provider_earliest "$BUILD_PROVIDERS" || true)"
   log "every provider in BUILD_PROVIDERS ($BUILD_PROVIDERS) is out${until_e:+ until $(provider_iso "$until_e")}: no order taken"
-  exit 0
 fi
 
-if [ "${CHAIN:-0}" = 1 ] && [ "$DRY" = 0 ] && take_lock "$WORK_DIR/.chain.lock"; then
+if [ "${CHAIN:-0}" = 1 ] && [ "$ALL_OUT" = 0 ] && [ "$DRY" = 0 ] && take_lock "$WORK_DIR/.chain.lock"; then
   "$(dirname "$0")/codex-cli-chain" || log "chain failed, continuing tick"
   rm -rf "$WORK_DIR/.chain.lock"
 fi
@@ -393,6 +395,36 @@ order_of() {
         any(.[]; .id < $o.id and ((.user.login | ascii_downcase) as $u | $ok | index($u)) != null
           and (first_line == "codex-cli: build") and (.body | test("(?m)^Chain: 1\\r?$"))))} end'
 }
+
+post_wait() { # REPO ISSUE: one comment that every provider is out until the earliest end time, not again for the same time
+  local e iso last
+  e="$(provider_earliest "$BUILD_PROVIDERS" || true)"; iso="$(provider_iso "${e:-$(date +%s)}")"
+  last="$(comments "$1" "$2" | jq -r --arg trust "$TRUST_LC" '($trust | split(" ") | map(select(. != ""))) as $tr
+      | [.[] | select(((.user.login | ascii_downcase) as $u | $tr | index($u)) != null and (.body // "" | test("^codex-cli: waiting")))]
+      | sort_by(.id) | last | .body // ""' 2>/dev/null || true)"
+  case "$last" in
+    *"until $iso"*) ;;
+    *) post "$1" "$2" "codex-cli: waiting, all providers out until $iso
+Providers: $BUILD_PROVIDERS. The order stays pending; a later tick takes it when a provider is back.
+
+$SIGN" >/dev/null 2>&1 || log "could not post the waiting comment on $1#$2" ;;
+  esac
+  WAIT_ISO="$iso"
+}
+# every provider out: no order is taken, but each pending order says so, so the watchdog and the human see a wait and not
+# a dead poller (post_wait does not repeat a comment for the same end time)
+if [ "$ALL_OUT" = 1 ]; then
+  if [ "$DRY" = 0 ]; then
+    while IFS=$'\t' read -r w_repo w_num; do
+      [ -n "$w_repo" ] || continue
+      ok=0; for r in $REPOS; do [ "$r" = "$w_repo" ] && ok=1; done
+      [ "$ok" = 1 ] || continue
+      w_order="$(comments "$w_repo" "$w_num" | order_of)"
+      [ -z "$w_order" ] || post_wait "$w_repo" "$w_num"
+    done < <(printf '%s' "$search" | jq -r '.items[]? | [(.repository_url | sub("^.*/repos/"; "")), (.number|tostring)] | @tsv')
+  fi
+  exit 0
+fi
 
 REPO=""; ISSUE=""; ORDER=""
 while IFS=$'\t' read -r s_repo s_num; do
@@ -722,7 +754,7 @@ run_codex_once() { # PROMPT NAME
       size="$(wc -c < "$OUT" | tr -d ' ')"
     else
     size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec grep -lF -- "$WT" {} + 2>/dev/null || true; } \
-              | while IFS= read -r sf; do cat "$sf"; done | wc -c | tr -d ' ')"
+              | while IFS= read -r sf; do cat "$sf" 2>/dev/null || true; done | wc -c | tr -d ' ')"
     if [ "$size" = 0 ]; then
       size="$( { find "$SESSIONS_DIR" -type f -newer "$MARK" -exec cat {} + 2>/dev/null || true; } | wc -c | tr -d ' ')"
     fi
@@ -754,7 +786,11 @@ run_provider() { # NAME: runs the build with that provider; sets CRC, KILLED and
 }
 reset_tree() { # the work tree and Codex's last message back at the start of the run
   if [ "$BOX" = 1 ]; then rm -rf "$RUN_DIR/tree" "$RUN_DIR/codex-home/last.md"; export_tree "$RUN_DIR/tree"
-  else git -C "$WT" reset --hard -q && git -C "$WT" clean -fdq; fi
+  else
+    # two commands, not one && list: a failing reset must stop the run (errexit), not leave the old tree behind
+    git -C "$WT" reset --hard -q
+    git -C "$WT" clean -fdq
+  fi
   rm -f "$LAST"
 }
 run_build() { # PROMPT NAME: sets PROVIDER_OUT=1 when every provider is out. Called plain, never on the left of ||: errexit and the ERR trap stay on inside
@@ -762,18 +798,8 @@ run_build() { # PROMPT NAME: sets PROVIDER_OUT=1 when every provider is out. Cal
   provider_chain "$BUILD_PROVIDERS" run_provider reset_tree
 }
 wait_out() { # every provider is out before a run finished: no outcome, the order stays pending, one waiting comment
-  local e iso last
-  e="$(provider_earliest "$BUILD_PROVIDERS" || true)"; iso="$(provider_iso "${e:-$(date +%s)}")"
-  last="$(comments "$REPO" "$ISSUE" | jq -r --arg trust "$TRUST_LC" '($trust | split(" ") | map(select(. != ""))) as $tr
-      | [.[] | select(((.user.login | ascii_downcase) as $u | $tr | index($u)) != null and (.body // "" | test("^codex-cli: waiting")))]
-      | sort_by(.id) | last | .body // ""' 2>/dev/null || true)"
-  case "$last" in
-    *"until $iso"*) ;;
-    *) post "$REPO" "$ISSUE" "codex-cli: waiting, all providers out until $iso
-Providers: $BUILD_PROVIDERS. The order stays pending; a later tick takes it when a provider is back.
-
-$SIGN" >/dev/null 2>&1 || log "could not post the waiting comment on $REPO#$ISSUE" ;;
-  esac
+  local iso
+  post_wait "$REPO" "$ISSUE"; iso="$WAIT_ISO"
   trap - ERR
   rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.diff.names" "$WORK_DIR/wt/$RUN_ID.pr.json"
   if [ -n "$RUN_DIR" ]; then box_sweep "$RUN_ID"; rm -rf "$RUN_DIR"; fi
@@ -981,8 +1007,10 @@ fix_round() { # KIND LOGFILE REASON
   local output prompt
   GATE_REASON="$3"
   [ "$FIX_N" = 0 ] || GATE_REASON="$3 after $FIX_N fix rounds"
-  [ "$FIX_N" -lt "$FIX_MAX" ] || return 1
-  [ $(( RUN_LIMIT_SEC - ($(date +%s) - START) )) -ge $(( RUN_LIMIT_SEC / 5 )) ] || return 1
+  # FIX_AGAIN, not the status, says whether the gate runs again: a call on the left of && or || runs without errexit
+  FIX_AGAIN=0
+  [ "$FIX_N" -lt "$FIX_MAX" ] || return 0
+  [ $(( RUN_LIMIT_SEC - ($(date +%s) - START) )) -ge $(( RUN_LIMIT_SEC / 5 )) ] || return 0
   FIX_N=$((FIX_N + 1))
   log "fix round $FIX_N of $FIX_MAX on $REPO#$ISSUE: $1 red"
   output="$(redact "$(tail -n 60 "$2")")" || bounce "could not redact gate output"
@@ -1002,6 +1030,7 @@ $output
   commit_work "$msg (fix round $FIX_N)"
   HEAD_NOW="$(git -C "$WT" rev-parse HEAD)" || bounce "could not read commit"
   TEST_RESULT="not run"; PROOF_RESULT="not run"
+  FIX_AGAIN=1
   return 0
 }
 
@@ -1017,14 +1046,16 @@ while [ "$BLOCKED" = 0 ]; do
     fi
     if [ "$grc" = 0 ]; then TEST_RESULT="green (\`$TBC\`)"
     else TEST_RESULT="red (\`$TBC\`)"; TAIL="$(tail -n 30 "$OUT.test")"; TAIL="${TAIL:-(no output)}"
-      fix_round "Test before commit" "$OUT.test" "test red" && continue
+      fix_round "Test before commit" "$OUT.test" "test red"
+      if [ "$FIX_AGAIN" = 1 ]; then continue; fi
       bounce_keep "$GATE_REASON"
     fi
     # the test passed on the tree it ran on; if it rewrote tracked files, that is not the commit we would push
     if tree_dirty; then
       TEST_RESULT="green but it changed tracked files (\`$TBC\`)"
       TAIL="$(dirty_names)"
-      fix_round "Test before commit" "$OUT.test" "Test before commit changed tracked files; the pushed commit would differ from the tested tree" && continue
+      fix_round "Test before commit" "$OUT.test" "Test before commit changed tracked files; the pushed commit would differ from the tested tree"
+      if [ "$FIX_AGAIN" = 1 ]; then continue; fi
       bounce_keep "$GATE_REASON"
     fi
   fi
@@ -1061,14 +1092,16 @@ while [ "$BLOCKED" = 0 ]; do
     fi
     if [ "$grc" != 0 ]; then
       PROOF_RESULT="red ($PROOF_FILE)"; TAIL="$(tail -n 30 "$OUT.proof")"; TAIL="${TAIL:-(no output)}"
-      fix_round "Proof" "$OUT.proof" "proof red" && continue
+      fix_round "Proof" "$OUT.proof" "proof red"
+      if [ "$FIX_AGAIN" = 1 ]; then continue; fi
       bounce_keep "$GATE_REASON"
     fi
     PROOF_RESULT="green ($PROOF_FILE)"
     if tree_dirty; then
       PROOF_RESULT="green but it changed tracked files ($PROOF_FILE)"
       TAIL="$(dirty_names)"
-      fix_round "Proof" "$OUT.proof" "Proof changed tracked files; the pushed commit would differ from the tested tree" && continue
+      fix_round "Proof" "$OUT.proof" "Proof changed tracked files; the pushed commit would differ from the tested tree"
+      if [ "$FIX_AGAIN" = 1 ]; then continue; fi
       bounce_keep "$GATE_REASON"
     fi
   fi

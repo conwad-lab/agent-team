@@ -467,6 +467,11 @@ prepo p11 "[$(iss 1 '' | sed 's/,$//')]"
 pc p11 1 <<< "[$(cm 11 conwad-lab 3000 "$ORDER")$(cm 12 mallory 2900 "$WAITOK")$(cm 13 conwad-lab 1500 "$ORDER" | sed 's/,$//')]"
 run o/p11
 check "poller-down: a stranger's wait covers nothing (AC1)" 'has "^o/p11	poller-down"'
+# a claim after the wait ends it: a poller that claimed again is alive, so a later unanswered order is a stall
+prepo p12 "[$(iss 1 '' | sed 's/,$//')]"
+pc p12 1 <<< "[$(cm 11 conwad-lab 3000 "$ORDER")$(cm 12 conwad-lab 2900 "$WAITOK")$(cm 13 conwad-lab 2800 'codex-cli: started 20261123T1200Z-1 on mbp for 11')$(cm 14 conwad-lab 1500 "$ORDER" | sed 's/,$//')]"
+run o/p12
+check "poller-down: a claim after the wait ends it (AC1)" 'has "^o/p12	poller-down	order #1: not claimed after 25 min"'
 prepo p7 "[$(iss 1 '')$(iss 2 '')$(iss 4 '' | sed 's/,$//')]"
 pc p7 1 <<< "[$(cm 11 conwad-lab $((3*H)) "$ORDER")$(cm 12 mallory $((2*H)) 'codex-cli: started x on y for 11' | sed 's/,$//')]"
 pc p7 2 <<< "[$(cm 21 conwad-lab $((2*H)) "$ORDER" | sed 's/,$//')]"

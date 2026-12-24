@@ -355,7 +355,7 @@ watch_repo() {
   down="$(sort -t$'\t' -k6,6n "$TMP/poller" | awk -F'\t' -v now="$NOW" -v from=$(( NOW - 7 * DAY )) -v after=$(( POLLER_AFTER * 60 )) \
       -v owner="$(printf '%s' "${R%%/*}" | tr 'A-Z' 'a-z')" -v agent="$(printf '%s' "${AGENT_ACCOUNT:-}" | tr 'A-Z' 'a-z')" '
     $2 == "wait" { if ($7 + 0 > wmax[$3]) wmax[$3] = $7 + 0; next }
-    $2 == "claim" { for (i = 1; i <= n; i++) if (a[i] != "" && (a[i] == $3 || $3 == owner || (agent != "" && $3 == agent))) a[i] = ""; next }
+    $2 == "claim" { wmax[$3] = 0; for (i = 1; i <= n; i++) if (a[i] != "" && (a[i] == $3 || $3 == owner || (agent != "" && $3 == agent))) a[i] = ""; next }
     $2 == "order" && $1 >= from { n++; t[n] = $1; a[n] = $3; num[n] = $4; link[n] = $5 }
     END {
       # an unexpired quota wait by the order'"'"'s author, the owner or the agent covers the order, whatever the comment ids
