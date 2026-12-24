@@ -4,11 +4,14 @@
 # Run: bash tests/codex-cli.test.sh
 set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+# the real path: on macOS mktemp gives /var/folders/..., a link to /private/var, and the poller resolves what it mounts
+T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"' EXIT
 fail=0; n=0
 ok()  { n=$((n+1)); echo "ok $n - $1"; }
 nok() { n=$((n+1)); fail=1; echo "not ok $n - $1"; }
 check() { if eval "$2"; then ok "$1"; else nok "$1"; fi; }
+# a line count as a bare number: BSD wc (macOS) pads it with spaces, and a padded count never equals "2" as text
+count() { wc -l | tr -d ' '; }
 
 FAKE_TOKEN="github_pat_FAKE0123456789abcdefghijkl"
 ST="$T/state"; mkdir -p "$T/bin" "$T/home/.codex/sessions"
@@ -102,6 +105,7 @@ case "$mode" in
   netregistry) echo hi > hello.txt; printf 'Hinder: the plan does not specify which registry to publish to\n' > "$last" ;;
   netmixed) echo hi > hello.txt; printf 'Hinder: npm ci needs network; the plan does not say which file holds the config\n' > "$last" ;;
   token)    echo "t=$FAKE_TOKEN" > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
+  lockfile) printf '      "integrity": "sha512-Zk3b1//0abcdefghijklmnopqrstuvwxyzABCDEFGH+x/y9w==",\n  "token_uri": "https://oauth2.googleapis.com/token"\n' > hello.txt; printf 'saw sha512-Zk3b1//0abcdefghijklmnopqrstuvwxyzABCDEFGH\n\nHinder: inga\n' > "$last" ;;
   github)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/x.yml; printf 'Hinder: inga\n' > "$last" ;;
   listed)   echo hi > hello.txt; mkdir -p .github/workflows; echo x > .github/workflows/ci.yml; printf 'Hinder: inga\n' > "$last" ;;
   redtoken) echo "t=$FAKE_TOKEN" > other.txt; printf 'Hinder: inga\n' > "$last" ;;
@@ -760,17 +764,20 @@ case "$1" in
   info) [ ! -f "$ST/docker_down" ] || exit 1; exit 0 ;;
   build) [ ! -f "$ST/docker_nobuild" ] || exit 1; exit 0 ;;
   image) echo "sha256:$(printf '%064d' 7)"; exit 0 ;;
+  ps) # with $ST/docker_ps: answer the name filter the way docker does, by a part of the name
+      if [ -f "$ST/docker_ps" ]; then for a in "$@"; do case "$a" in name=*) f="${a#name=}"; printf 'id1 %s\nid2 %s4\nid3 /%s-g1\nid4 x%s\n' "$f" "$f" "$f" "$f" ;; esac; done; fi
+      exit 0 ;;
   run) shift ;;
   *) exit 0 ;;
 esac
-work=""; chome=""; detached=0; envs=()
+work=""; chome=""; ghome=""; detached=0; envs=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --rm|--init|-i) shift ;;
+    --rm|--init|-i|-it) shift ;;
     -d) detached=1; shift ;;
     -e) envs+=("$2"); shift 2 ;;
     -v) src="${2%%:*}"; dst="${2#*:}"
-        case "$dst" in /work) work="$src" ;; /home/codex/.codex) chome="$src" ;; /proxy:ro) cp "$src"/* "$ST/" ;; esac
+        case "$dst" in /work) work="$src" ;; /home/codex/.codex) chome="$src" ;; /home/codex/.gemini) ghome="$src" ;; /proxy:ro) cp "$src"/* "$ST/" ;; esac
         shift 2 ;;
     -*) shift 2 ;;
     *) break ;;
@@ -780,6 +787,7 @@ shift   # the image
 [ "$detached" = 0 ] || exit 0
 bh="$ST/boxhome.$$"; mkdir -p "$bh"
 if [ -n "$chome" ]; then ln -s "$chome" "$bh/.codex"; fi
+if [ -n "$ghome" ]; then ln -s "$ghome" "$bh/.gemini"; fi
 args=(); for a in "$@"; do case "$a" in /home/codex/.codex/*) a="$chome/${a#/home/codex/.codex/}" ;; esac; args+=("$a"); done
 cd "$work" || exit 125
 exec env -i PATH="$PATH" ST="$ST" FAKE_TOKEN="$FAKE_TOKEN" HOME="$bh" IN_BOX=1 ${envs[@]+"${envs[@]}"} "${args[@]}"
@@ -824,11 +832,11 @@ box_on
 seed_line '- **Install:** `echo "install in $PWD" >> "$ST/order"`'; reset ok; GH_TOKEN=t1 GITHUB_TOKEN=t2 tick
 check "container: done, branch pushed with Codex's file, Test before commit green" 'last_comment | head -1 | grep -qx "codex-cli: done" && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi && last_comment | grep -qF "Test before commit: green"'
 check "container: Codex ran inside, with full access there and no sandbox flag of the host's" 'grep -q "^IN_BOX=1$" $ST/codex_env && grep -q -- "exec -m gpt-6.3-astra -s danger-full-access --skip-git-repo-check -o " $ST/codex_args && ! grep -q workspace-write $ST/docker'
-check "container: every run is non-root, without capabilities or new privileges, limited, the image by id and never pulled" '[ "$(runs | wc -l)" = 2 ] && [ "$(runs | grep -c -- "--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --memory 8g --cpus 4 --pids-limit 4096 .* sha256:feed ")" = 2 ] && [ "$(runs | grep -c -- "--pull never")" = 2 ]'
+check "container: every run is non-root, without capabilities or new privileges, limited, the image by id and never pulled" '[ "$(runs | count)" = 2 ] && [ "$(runs | grep -c -- "--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --memory 8g --cpus 4 --pids-limit 4096 .* sha256:feed ")" = 2 ] && [ "$(runs | grep -c -- "--pull never")" = 2 ]'
 check "container: no -e, no token, no Keychain, no config and no home folder in any docker call" '! grep -q -- " -e " $ST/docker && ! sed "s/ sha256:feed .*//" $ST/docker | grep -qE "GH_TOKEN|GITHUB_TOKEN|Keychain|\.config|find-generic-password" && ! grep -qF "$FAKE_TOKEN" $ST/docker && ! grep -q -- "-v $T/home" $ST/docker && ! grep -Eq "^(GH_|GITHUB_)(ENTERPRISE_)?TOKEN=" $ST/docker_client_env'
-check "container: the only mounts are the run's tree, its codex-home and a read-only copy of auth.json; the gates get the tree alone" '[ "$(runs | grep "codex exec" | grep -o -- " -v [^ ]*" | wc -l)" = 3 ] && runs | grep "codex exec" | grep -q -- "-v $T/work/wt/[^ /]*\.box/auth\.json:/home/codex/\.codex/auth\.json:ro" && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | wc -l)" = 1 ] && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | grep -c -v -- "-v $T/work/wt/[^ /]*\.box/[a-z.0-9]*:/work$")" = 0 ] && [ "$(grep -o -- " -v [^ ]*" $ST/docker | grep -c -v "^ -v $T/work/wt/")" = 0 ]'
+check "container: the only mounts are the run's tree, its codex-home and a read-only copy of auth.json; the gates get the tree alone" '[ "$(runs | grep "codex exec" | grep -o -- " -v [^ ]*" | count)" = 3 ] && runs | grep "codex exec" | grep -q -- "-v $T/work/wt/[^ /]*\.box/auth\.json:/home/codex/\.codex/auth\.json:ro" && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | count)" = 1 ] && [ "$(runs | grep -v "codex exec" | grep -o -- " -v [^ ]*" | grep -c -v -- "-v $T/work/wt/[^ /]*\.box/[a-z.0-9]*:/work$")" = 0 ] && [ "$(grep -o -- " -v [^ ]*" $ST/docker | grep -c -v "^ -v $T/work/wt/")" = 0 ]'
 check "container: install then Codex in one container, then install and the gate in one container on a fresh export of the commit" '[ "$(sed -e "s#$T/work/wt/[^/]*\.box/##" $ST/order)" = "$(printf "install in tree\ncodex\ninstall in gate.1")" ] && runs | sed -n 1p | grep -q "codex exec" && runs | sed -n 2p | grep -q "gate\.1:/work .* test -f hello.txt"'
-check "container: the run's directory, the sign-in copy and the worktree are gone; the token is in no log" '[ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && ! grep -rqF "$FAKE_TOKEN" $T/work $T/out $T/err && grep -q "^docker ps -aq --filter name=cli-" $ST/docker'
+check "container: the run's directory, the sign-in copy and the worktree are gone; the token is in no log" '[ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && ! grep -rqF "$FAKE_TOKEN" $T/work $T/out $T/err && grep -q "^docker ps -a --filter name=cli-" $ST/docker'
 seed_undo
 
 reset red; tick
@@ -914,7 +922,7 @@ check "round: done with two commits" 'last_comment | grep -qx "codex-cli: done" 
 check "round: logged once, both installs repeated on fresh exports" '[ "$(grep -c "fix round 1 of 3 on o/r#5: Test before commit red" "$T/err")" = 1 ] && [ "$(grep -c installed "$ST/order")" = 4 ] && runs | grep -q "gate.2:/work"'
 first="$(runs | grep "codex exec" | head -1)"
 second="$(runs | grep "codex exec" | tail -1)"
-check "round: same three mounts and arguments except the name" '[[ "$second" == *-f1\ * ]] && [ "${second/-f1 / }" = "$first" ] && [ "$(echo "$second" | grep -o -- " -v " | wc -l)" = 3 ] && ! echo "$second" | grep -Eq "GH_TOKEN|$T/home|$FAKE_TOKEN"'
+check "round: same three mounts and arguments except the name" '[[ "$second" == *-f1\ * ]] && [ "${second/-f1 / }" = "$first" ] && [ "$(echo "$second" | grep -o -- " -v " | count)" = 3 ] && ! echo "$second" | grep -Eq "GH_TOKEN|$T/home|$FAKE_TOKEN"'
 check "round: only the redacted tail and original order on stdin" 'grep -qx -- "--- FIX ROUND 1 OF 3 ---" "$ST/prompt" && grep -qx "line-3" "$ST/prompt" && ! grep -qx "line-2" "$ST/prompt" && grep -Fxq "failure [redacted]" "$ST/prompt" && ! grep -qF "$FAKE_TOKEN" "$ST/prompt" && grep -qx "Goal: write hello.txt." "$ST/prompt"'
 reset roundstall; tick
 check "round: stall removes its own container" 'last_comment | grep -q "^Reason: stalled" && grep -q "^docker rm -f cli-.*-f1$" "$ST/docker"'
@@ -959,6 +967,181 @@ rm -f "$T/bin/date"; seed_undo
 unset CODEX_FIX_REPOS REAL_DATE
 mv "$T/before-rounds" "$CONF"
 
+# ---- story AF1: agy (Gemini) as the second provider, only in the container, off unless BUILD_PROVIDERS lists it [V5] [V6]
+# fake agy: `usage` prints $ST/agy_usage; `login --status` exits $ST/agy_login; a prompt run acts per $ST/agymode and
+# records its argv, its environment, its directory and what its ~/.gemini holds
+cat > "$T/bin/agy" <<'A'
+#!/usr/bin/env bash
+set -u
+echo "agy $*" >> "$ST/agy_calls"
+case "${1:-}" in
+  usage) cat "$ST/agy_usage" 2>/dev/null || echo "Weekly Limit Remaining: 88% (resets Dec 28)"; exit "$(cat "$ST/agy_usage_rc" 2>/dev/null || echo 0)" ;;
+  login) exit "$(cat "$ST/agy_login" 2>/dev/null || echo 0)" ;;
+esac
+echo "$*" > "$ST/agy_args"; env > "$ST/agy_env"; pwd > "$ST/agy_pwd"; ls -A "$HOME/.gemini" > "$ST/agy_home_ls" 2>&1
+echo agy >> "$ST/order"
+case "$*" in *"Reply with exactly: OK"*) echo '{"status":"SUCCESS","response":"OK"}'; exit 0 ;; esac
+case "$(cat "$ST/agymode" 2>/dev/null || echo ok)" in
+  ok)      echo hi > hello.txt; echo scribble > "$HOME/.gemini/refreshed"
+           printf '{\n  "conversation_id": "c1",\n  "status": "SUCCESS",\n  "response": "- AC1: hello.txt written\\n\\nHinder: inga",\n  "num_turns": 3\n}\n' ;;
+  quota)   echo junk > agyjunk.txt; echo "error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h0m0s." >&2; exit 3 ;;
+  jsonquota) echo '{"status":"ERROR","error":"Individual quota reached. Resets in 1h0m0s."}'; exit 3 ;;
+  failed)  echo hi > hello.txt; echo '{"status":"FAILED","response":"Hinder: inga","error":"tool call denied"}' ;;
+  nohinder) echo hi > hello.txt; echo '{"status":"SUCCESS","response":"all done"}' ;;
+  nojson)  echo hi > hello.txt; echo "Hinder: inga" ;;
+  leakmsg) echo hi > hello.txt; printf '{"status":"SUCCESS","response":"saw rt-0123456789abcdefXYZ and bare-0123456789abcdefXYZ and ya29.A0abcdefghijklmnopqrstuvwxyz\\n\\nHinder: inga"}\n' ;;
+  leakfile) cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
+  leakjson) echo "x rt-0123456789abcdefXYZ y" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
+  leakquoted) echo '{"refresh_token":"1//0abcdefghijklmnopqrstuvwxyz"}' > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
+  leakshape) echo "t=1//0abcdefghijklmnopqrstuvwxyz" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
+esac
+A
+chmod +x "$T/bin/agy"
+AGYH="$T/agy-home"; mkdir -p "$AGYH/antigravity-cli"; echo CONTAINER-LOGIN > "$AGYH/antigravity-cli/antigravity-oauth-token"
+agy_runs() { grep "^docker run" "$ST/docker" | grep -- " agy --model "; }
+NOW0=1797800000
+
+# off by default: with the sign-in in place and Codex out of quota, agy is not called and the order waits
+reset quota; AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy not listed: never called, the order waits for Codex" '[ ! -e $ST/agy_calls ] && bodies | grep -q "^codex-cli: waiting, all providers out until" && ! bodies | grep -q "^codex-cli: bounced"'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.*
+
+# listed: Codex's quota is spent, agy builds in the same claim from a clean tree
+reset quota; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy: Codex out of quota, agy builds: done, provider and switch named, agy's model on the Run line" 'last_comment | head -1 | grep -qx "codex-cli: done" && last_comment | grep -qx "provider: agy" && last_comment | grep -qx "switched from codex: quota" && last_comment | grep -q "^Run: .*, gemini-helium-medium, order 1001$"'
+check "agy: its file is pushed, Codex's half-built file is not, Codex is cooling and agy is not" 'git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -qx hi && ! git --git-dir="$REMOTE/o/r.git" cat-file -e feat/001-x:junk.txt 2>/dev/null && [ -f $T/work/.provider-out.codex ] && [ ! -f $T/work/.provider-out.agy ]'
+check "agy: the commit and the PR body carry the line Built-by: agy, so a Gemini review does not count on it" 'git --git-dir="$REMOTE/o/r.git" log -1 --format=%B feat/001-x | grep -qx "Built-by: agy (gemini-helium-medium)" && jq -r .body $ST/pr_new_77.json | grep -qx "Built-by: agy (gemini-helium-medium)"'
+check "agy: ran in the container on the run's tree, with the model, the flags, JSON output and its own time limit" 'grep -q "^IN_BOX=1$" $ST/agy_env && grep -q "/wt/[^/]*\.box/tree$" $ST/agy_pwd && grep -q -- "^--model gemini-helium-medium --mode accept-edits --dangerously-skip-permissions --output-format json --print-timeout 20m -p You are the Coder" $ST/agy_args'
+check "agy: non-root, no capabilities, limits, image by id; its only mounts are the tree and a copy of the container sign-in" '[ "$(agy_runs | count)" = 1 ] && agy_runs | grep -q -- "--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --memory 8g --cpus 4 --pids-limit 4096 .* sha256:feed " && [ "$(agy_runs | sed "s/ sha256:feed .*//" | grep -o -- " -v [^ ]*" | count)" = 2 ] && agy_runs | grep -q -- "-v $T/work/wt/[^ /]*\.box/agy-home:/home/codex/\.gemini sha256:feed"'
+check "agy: the sign-in it saw is the copy; what it wrote there is gone and AGY_HOME is untouched" 'grep -qx antigravity-cli $ST/agy_home_ls && [ ! -e "$AGYH/refreshed" ] && [ "$(cat "$AGYH/antigravity-cli/antigravity-oauth-token")" = CONTAINER-LOGIN ] && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ]'
+check "agy: no token, Keychain, Codex sign-in or home folder in its container, no -e, and the usage was read first" '! agy_runs | grep -q -- " -e " && ! agy_runs | grep -qE "auth\.json|codex-home|-v $T/home" && ! grep -qF "$FAKE_TOKEN" $ST/docker && ! grep -Eq "^(GH_|GITHUB_)" $ST/agy_env && grep -q "^TZ=UTC$" $ST/agy_env && grep -q "^GEMINI_FORCE_FILE_STORAGE=true$" $ST/agy_env && head -1 $ST/agy_calls | grep -qx "agy usage"'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+
+# the threshold: at 10 per cent left or less agy is not called (the order waits for Codex); 11 is enough
+for pct in 9 10; do
+  reset quota; echo "Weekly Limit Remaining: $pct% (resets Dec 28)" > "$ST/agy_usage"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+  check "agy at $pct per cent left: not called, the order waits" '[ ! -e $ST/agy_args ] && bodies | grep -q "^codex-cli: waiting, all providers out until" && ! bodies | grep -q "^codex-cli: bounced" && grep -q "agy is not called" $T/err'
+  rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+done
+reset quota; echo "Weekly Limit Remaining: 11%" > "$ST/agy_usage"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy at 11 per cent left: called" 'last_comment | grep -qx "provider: agy"'
+# one reading is trusted for AGY_USAGE_TTL_MIN: the next tick inside it asks nothing, a tick after it asks again
+reset ok; mkdir -p $T/work; echo $((NOW0 + 9000)) > $T/work/.provider-out.codex; echo "$NOW0 50" > $T/work/.provider-usage.agy
+BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$((NOW0 + 60)) tick
+check "agy: a fresh usage reading is reused" 'last_comment | grep -qx "provider: agy" && ! grep -qx "agy usage" $ST/agy_calls && ! last_comment | grep -q "^switched from"'
+reset ok; mkdir -p $T/work; echo $((NOW0 + 9000)) > $T/work/.provider-out.codex; echo "$NOW0 50" > $T/work/.provider-usage.agy; echo "5h Limit Remaining 4 %" > "$ST/agy_usage"
+BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$((NOW0 + 1000)) tick
+check "agy: an old usage reading is read again, and the new one decides" 'grep -qx "agy usage" $ST/agy_calls && [ ! -e $ST/agy_args ] && [ "$(cat $T/work/.provider-usage.agy)" = "$((NOW0 + 1000)) 4" ]'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+# a usage answer that cannot be read is not a go
+reset quota; echo "something changed in this version" > "$ST/agy_usage"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy: usage unreadable: not called" '[ ! -e $ST/agy_args ] && grep -q "nothing readable" $T/err && bodies | grep -q "^codex-cli: waiting"'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+
+# agy's own quota: both are out, the claim is withdrawn, one waiting comment, agy cools for the span it named
+reset quota; echo quota > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy quota after Codex quota: waiting, no bounce, agy cooling until its Resets-in span, nothing pushed" 'bodies | grep -q "^codex-cli: waiting, all providers out until" && ! bodies | grep -q "^codex-cli: bounced" && [ "$(cat $T/work/.provider-out.agy)" = "$((NOW0 + 7260))" ] && ! remote_has feat/001-x && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ]'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+reset quota; echo jsonquota > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy quota reported only in its JSON: read the same way" '[ "$(cat $T/work/.provider-out.agy)" = "$((NOW0 + 3660))" ] && ! bodies | grep -q "^codex-cli: bounced"'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+# only status SUCCESS with exit 0 is a finished run
+reset quota; echo failed > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy exits 0 without status SUCCESS: bounced, its Hinder line not believed, no cooldown for agy" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && last_comment | grep -q "^Reason: no Hinder line, agy exited 1" && [ ! -f $T/work/.provider-out.agy ] && ! remote_has feat/001-x'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+reset quota; echo nojson > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy output that is no JSON result: bounced" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && ! remote_has feat/001-x'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+reset quota; echo nohinder > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy without a Hinder line: bounced as for Codex" 'last_comment | grep -q "^Reason: no Hinder line$"'
+rm -f $T/work/.provider-out.* $T/work/.provider-hist.* $T/work/.provider-usage.agy
+# Codex available: agy is not asked and not called
+reset ok; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" tick
+check "agy listed, Codex available: Codex builds, agy not touched, no Built-by line" 'last_comment | grep -qx "provider: codex" && [ ! -e $ST/agy_calls ] && ! git --git-dir="$REMOTE/o/r.git" log -1 --format=%B feat/001-x | grep -q "^Built-by:"'
+
+# the sign-in must be the container's own; a bad setting stops the poller before it touches anything
+reset ok; : > "$ST/calls"; BUILD_PROVIDERS="codex agy" tick
+check "agy listed without AGY_HOME: exit 2, no call" '[ "$(cat $T/rc)" = 2 ] && grep -q "AGY_HOME is not set" $T/err && [ ! -s $ST/calls ]'
+mkdir -p "$T/home/.gemini/antigravity-cli" "$T/home/Library/Keychains"; echo x > "$T/home/.gemini/antigravity-cli/t"; echo x > "$T/home/Library/Keychains/k"
+for bad in "$T/home" "$T/home/.gemini" "$T/home/.gemini/antigravity-cli" "$T/home/Library/Keychains"; do
+  BUILD_PROVIDERS="codex agy" AGY_HOME="$bad" tick
+  check "AGY_HOME ${bad#$T/} is the host's own: exit 2" '[ "$(cat $T/rc)" = 2 ] && grep -q "is the host.s own" $T/err && [ ! -s $ST/calls ]'
+done
+# the same check by where the path leads, not by its text (#98 M1): a symlink, a doubled slash, a `..`, a `.`, the
+# host's codex profile and a parent of the home folder are all refused before anything is copied, mounted or called
+mkdir -p "$T/home/x" "$T/home/.codex"; echo x > "$T/home/.codex/auth.json"
+ln -s "$T/home/.gemini" "$T/ln-gemini"; ln -s "$T/home/Library" "$T/ln-library"; ln -s "$T/home" "$T/ln-home"; ln -s "$T/nowhere" "$T/ln-dangling"
+for bad in "$T/ln-gemini" "$T/ln-library" "$T/ln-library/Keychains" "$T/ln-home" "$T/home//Library" "$T/home/x/../Library/Keychains" "$T/home/x/../.gemini" "$T/home/." "$T/home/.codex" "$T/ln-home/.gemini/antigravity-cli" "$T" "$T/ln-dangling" "agy-home"; do
+  reset quota; : > "$ST/docker"; rm -f "$ST/agy_calls" "$ST/agy_home_ls"
+  BUILD_PROVIDERS="codex agy" AGY_HOME="$bad" PROVIDER_NOW=$NOW0 tick
+  check "AGY_HOME ${bad#$T/} leads to the host's own or nowhere: exit 2, nothing mounted, agy never run" '[ "$(cat $T/rc)" = 2 ] && grep -q -e "is the host.s own" -e "missing or empty" $T/err && [ ! -s $ST/calls ] && [ ! -s $ST/docker ] && [ ! -e $ST/agy_calls ] && [ ! -e $ST/agy_home_ls ]'
+done
+check "the refused paths left the host's own untouched" '[ ! -e "$T/home/.gemini/refreshed" ] && [ ! -e "$T/home/Library/refreshed" ] && [ "$(ls -A "$T/home/.gemini")" = antigravity-cli ] && [ "$(ls -A "$T/home/Library")" = Keychains ]'
+# a symlink to a good directory is followed once, at the check: the run still gets a throwaway copy of the directory,
+# never the link and never the directory itself
+ln -s "$AGYH" "$T/ln-good"
+reset quota; : > "$ST/docker"; BUILD_PROVIDERS="codex agy" AGY_HOME="$T/ln-good" PROVIDER_NOW=$NOW0 tick
+check "AGY_HOME as a symlink to a good directory: agy runs on a copy, and neither the link nor the directory is mounted" '[ "$(cat $T/rc)" = 0 ] && [ "$(agy_runs | count)" = 1 ] && agy_runs | grep -q -- "-v $T/work/wt/[^ /]*\.box/agy-home:/home/codex/\.gemini sha256:feed" && ! grep -q -e "-v $T/ln-good" -e "-v $AGYH[:/]" $ST/docker'
+check "AGY_HOME as a symlink to a good directory: what agy wrote is gone and the directory is untouched" 'grep -qx antigravity-cli $ST/agy_home_ls && [ ! -e "$AGYH/refreshed" ] && [ "$(ls -A "$AGYH")" = antigravity-cli ] && [ "$(cat "$AGYH/antigravity-cli/antigravity-oauth-token")" = CONTAINER-LOGIN ] && [ -L "$T/ln-good" ]'
+# a tick killed in a side run leaves a copy of the sign-in behind; the next tick removes the old ones only (#98 N1)
+reset ok
+mkdir -p "$T/work/.agy-side.old/agy-home" "$T/work/.agy-side.new/agy-home"; echo x > "$T/work/.agy-side.old/agy-home/t"; echo x > "$T/work/.agy-side.new/agy-home/t"
+touch -t 202001010000 "$T/work/.agy-side.old"
+BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" tick
+check "an old .agy-side directory is swept at the start of a tick, a fresh one is left" '[ ! -e "$T/work/.agy-side.old" ] && [ -e "$T/work/.agy-side.new/agy-home/t" ]'
+rm -rf "$T/work/.agy-side.new"
+reset ok; : > "$ST/calls"
+BUILD_PROVIDERS="codex agy" AGY_HOME="$T/none" tick
+check "AGY_HOME missing: exit 2" '[ "$(cat $T/rc)" = 2 ] && grep -q "missing or empty" $T/err'
+BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" AGY_FLAGS="--mode auto --add-dir /" tick
+check "AGY_FLAGS with a path or a refused flag: exit 2" '[ "$(cat $T/rc)" = 2 ] && grep -q "AGY_FLAGS" $T/err'
+BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" AGY_MIN_LEFT=x tick
+check "AGY_MIN_LEFT not a number: exit 2" '[ "$(cat $T/rc)" = 2 ] && grep -q "AGY_MIN_LEFT" $T/err'
+reset ok; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" tick --dry-run --container
+check "dry-run --container with agy listed: prints agy's docker line too, asks no usage" 'grep -q "^docker run --rm .*agy-home:/home/codex/\.gemini sha256:feed bash -c .* agy --model gemini-helium-medium " $T/out && [ ! -e $ST/agy_calls ]'
+
+# agy's Google sign-in never leaves the host (#98, Gemini S2): out of the PR text by value and by shape, and a diff
+# that holds it is stopped by the push guard
+AGYL="$T/agy-leak"; mkdir -p "$AGYL/antigravity-cli"; echo 'bare-0123456789abcdefXYZ' > "$AGYL/antigravity-cli/antigravity-oauth-token"
+echo '{"client":"x","token_uri":"https://oauth2.googleapis.com/token","refresh_token": "rt-0123456789abcdefXYZ","scope":"https://www.googleapis.com/auth/cloud-platform"}' > "$AGYL/creds.json"
+reset quota; echo leakmsg > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
+check "agy's sign-in in its last message: the PR text holds neither the values nor a Google token by shape" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ "$(jq -r .body $ST/pr_new_77.json | grep -o "\[redacted\]" | count)" = 3 ] && ! jq -r .body $ST/pr_new_77.json | grep -q -e "rt-0123" -e "bare-0123" -e "ya29"'
+for m in leakfile leakjson leakshape leakquoted; do
+  reset quota; echo $m > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
+  check "agy's sign-in in a built file ($m): bounced by the guard, no push" 'last_comment | grep -q "^Reason: guard: the diff contains agy.s Google sign-in" && ! remote_has feat/001-x && ! grep -rq -e "rt-0123" -e "bare-0123" $ST/comments_5.json'
+done
+reset quota; echo ok > "$ST/agymode"; echo "see https://www.googleapis.com/auth/cloud-platform" > "$T/scope.txt"
+BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
+check "a plain build with that sign-in is not stopped: only token values count, not every long string in AGY_HOME" 'last_comment | head -1 | grep -qx "codex-cli: done" && remote_has feat/001-x'
+# the guard for Google's sign-in does not stop a plain Codex build (#98 round 2, S1): `1//` inside base64 (an integrity
+# line) is no refresh token, and an address under a key named like a token (token_uri) is no secret
+reset lockfile; AGY_HOME="$AGYL" tick
+check "AGY_HOME set, agy off, Codex writes an integrity line with 1// in its base64 and the token_uri address: pushed, nothing redacted" 'last_comment | head -1 | grep -qx "codex-cli: done" && remote_has feat/001-x && git --git-dir="$REMOTE/o/r.git" show feat/001-x:hello.txt | grep -q "Zk3b1//0abc" && jq -r .body $ST/pr_new_77.json | grep -q "sha512-Zk3b1//0abcdefghijklmnopqrstuvwxyzABCDEFGH" && ! jq -r .body $ST/pr_new_77.json | grep -qF "[redacted]"'
+# the mark follows the work that is kept (#98, Gemini M4): agy stopped on its quota is reset, Codex's build is Codex's
+reset ok; echo quota > "$ST/agymode"; BUILD_PROVIDERS="agy codex" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "agy first and out of quota, Codex builds: no Built-by: agy on the commit or in the PR text" 'last_comment | head -1 | grep -qx "codex-cli: done" && grep -q "^agy " $ST/agy_calls && ! git --git-dir="$REMOTE/o/r.git" log --format=%B feat/001-x | grep -q "^Built-by:" && ! jq -r .body $ST/pr_new_77.json | grep -q "^Built-by:" && ! git --git-dir="$REMOTE/o/r.git" show feat/001-x:agyjunk.txt >/dev/null 2>&1'
+rm -f "$T"/work/.provider-*
+# a host that lists agy alone needs no Codex sign-in file
+reset ok; echo ok > "$ST/agymode"; mv "$T/home/.codex/auth.json" "$T/auth.keep"; BUILD_PROVIDERS="agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick; mv "$T/auth.keep" "$T/home/.codex/auth.json"
+check "agy alone, no Codex sign-in file: agy builds" 'last_comment | head -1 | grep -qx "codex-cli: done" && git --git-dir="$REMOTE/o/r.git" log -1 --format=%B feat/001-x | grep -qx "Built-by: agy (gemini-helium-medium)"'
+# the sweep takes this run's containers only, by whole name (#98, Gemini M3)
+reset quota; touch "$ST/docker_ps"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" PROVIDER_NOW=$NOW0 tick
+check "sweep: of the containers docker lists for a part of the name, only this run's own are removed" 'grep -q "^docker rm -f id1 id3$" $ST/docker && ! grep "^docker rm " $ST/docker | grep -q -e id2 -e id4'
+rm -f "$ST/docker_ps"
+# the trial: --agy-check says whether the container's own sign-in works, what the usage reads as and whether a prompt answers
+reset ok; : > "$ST/calls"; AGY_HOME="$AGYH" tick --agy-check
+check "agy-check: three green lines, exit 0, no GitHub call, no token read, agy not in BUILD_PROVIDERS" '[ "$(cat $T/rc)" = 0 ] && grep -q "^1 sign-in: agy is signed in inside the container" $T/out && grep -q "read as 88 per cent left" $T/out && grep -q "^3 prompt: gemini-helium-medium answered with AGY_FLAGS .* status SUCCESS" $T/out && grep -q "all three hold" $T/out && [ ! -s $ST/calls ]'
+check "agy-check: each step in its own container with a copy of the sign-in, nothing left behind" '[ "$(grep -c "^docker run .*/\.agy-side\.[^/]*/agy-home:/home/codex/\.gemini sha256:feed " $ST/docker)" = 3 ] && [ "$(grep -c "^docker run .*/\.agy-side\.[^/]*/agy-home:/home/codex/\.gemini sha256:feed env TZ=UTC GEMINI_FORCE_FILE_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=1 agy " $ST/docker)" = 2 ] && [ -z "$(ls -A $T/work | grep -v "^\.provider" || true)" ]'
+check "agy-check: the prompt goes the way a build's does: the wrapper, the prompt on stdin, AGY_FLAGS, the model and the limit" 'grep -q "^docker run .* -i -v [^ ]*/\.agy-side\.[^/]*/agy-home:/home/codex/\.gemini sha256:feed bash -c .* env TZ=UTC GEMINI_FORCE_FILE_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=1 agy --model gemini-helium-medium --mode accept-edits --dangerously-skip-permissions --output-format json --print-timeout 20m$" $ST/docker && grep -q -- "--mode accept-edits --dangerously-skip-permissions --output-format json --print-timeout 20m -p Reply with exactly: OK$" $ST/agy_args'
+reset ok; echo 1 > "$ST/agy_usage_rc"; AGY_HOME="$AGYH" tick --agy-check; rm -f "$ST/agy_usage_rc"
+check "agy-check: agy usage exits non-zero with a readable text: not ready, as a tick would not use it" '[ "$(cat $T/rc)" = 1 ] && grep -q "NOT usable" $T/out && grep -q "NOT ready" $T/out'
+reset ok; echo nojson > "$ST/agymode"; AGY_HOME="$AGYH" AGY_FLAGS="--mode plan" tick --agy-check
+check "agy-check: other flags are passed on" 'grep -q -- " agy --model gemini-helium-medium --mode plan --output-format json " $ST/docker'
+reset ok; echo 1 > "$ST/agy_login"; echo "no numbers here" > "$ST/agy_usage"; AGY_HOME="$AGYH" tick --agy-check
+check "agy-check: not signed in and usage unreadable: says so, exit 1" '[ "$(cat $T/rc)" = 1 ] && grep -q "^1 sign-in: NOT signed in" $T/out && grep -q "NOT readable" $T/out && grep -q "NOT ready" $T/out'
+tick --agy-check --dry-run
+check "--agy-check with --dry-run: usage" '[ "$(cat $T/rc)" = 2 ]'
+
 # the dry run prints the docker lines; bad container settings stop the poller before it touches anything
 reset ok; tick --dry-run --container
 check "dry-run --container: prints the docker run lines and still names the order, posts nothing" 'grep -q "^docker run --rm .*--user 1000:1000 --cap-drop ALL .* sha256:feed codex exec -m gpt-6.3-astra -s danger-full-access" $T/out && grep -q "bash -c" $T/out && grep -q "Egress: open" $T/out && grep -q "would take build order 1001" $T/err && ! grep -q "^POST" $ST/calls'
@@ -971,6 +1154,8 @@ check "a docker flag smuggled into the limits: refused" '[ "$(cat $T/rc)" = 2 ] 
 sed -i.bak '/^CODEX_CONTAINER_LIMITS/d' "$CONF"; sed -i.bak 's/^CODEX_IMAGE=.*/CODEX_IMAGE=/' "$CONF"; tick
 check "container on without an image: refused" '[ "$(cat $T/rc)" = 2 ] && grep -q "CODEX_IMAGE" $T/err'
 box_off
+reset ok; : > "$ST/calls"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYH" tick
+check "agy listed without container mode: exit 2, never run on the host" '[ "$(cat $T/rc)" = 2 ] && grep -q "only in the poller.s container" $T/err && [ ! -s $ST/calls ] && [ ! -e $ST/agy_calls ]'
 
 # the installer's --container: builds, pins the image id, turns the mode on; a second run leaves one line of each
 mkdir -p "$T/home/.config/agent-team"; printf 'ENABLED=1\nWORK_DIR=%s/work\nCODEX_CONTAINER=0\nCODEX_IMAGE=\n' "$T" > "$T/home/.config/agent-team/codex-cli.env"
@@ -979,6 +1164,40 @@ mkdir -p "$T/home/.config/agent-team"; printf 'ENABLED=1\nWORK_DIR=%s/work\nCODE
 check "installer --container: docker build of assets/codex-cli, then the image id and CODEX_CONTAINER=1 once each in the config" '[ "$irc" = 0 ] && grep -q "^docker build --pull -t agent-team-codex-cli:latest --build-arg CODEX_VERSION=[^ ]* $SKILL/assets/codex-cli$" $ST/docker && [ "$(grep -c "^CODEX_CONTAINER=1$" $T/home/.config/agent-team/codex-cli.env)" = 1 ] && [ "$(grep -c "^CODEX_IMAGE=sha256:[0-9a-f]\{64\}$" $T/home/.config/agent-team/codex-cli.env)" = 1 ] && grep -qx "ENABLED=1" $T/home/.config/agent-team/codex-cli.env'
 touch "$ST/docker_nobuild"; (cd "$T" && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --container > "$T/instc" 2>&1); irc=$?
 check "installer --container, build fails: prints the one docker build line to run by hand" '[ "$irc" = 1 ] && grep -q "^  docker build --pull -t agent-team-codex-cli:latest .*assets/codex-cli$" $T/instc'
+# the installer's --agy: the image with agy, a sign-in made inside the container into a directory of its own, the trial,
+# and BUILD_PROVIDERS left alone; a later plain --container keeps agy in the image
+rm -f "$ST/docker_nobuild" "$ST/agy_login" "$ST/agy_usage"; : > "$ST/docker"; ICONF="$T/home/.config/agent-team/codex-cli.env"
+printf 'HOST=testmac\nREPOS="o/r"\nALLOW="conwad-lab"\nBUILD_PROVIDERS="codex"\n' >> "$ICONF"
+(cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --agy > "$T/insta" 2>&1); irc=$?
+check "installer --agy: image built with agy, AGY_HOME written once as a directory of its own, BUILD_PROVIDERS untouched" '[ "$irc" = 0 ] && grep -q "^docker build --pull -t agent-team-codex-cli:latest --build-arg CODEX_VERSION=[^ ]* --build-arg AGY=1 $SKILL/assets/codex-cli$" $ST/docker && [ "$(grep -c "^AGY_HOME=\"$T/home/.config/agent-team/agy-home\"$" $ICONF)" = 1 ] && [ -d $T/home/.config/agent-team/agy-home ] && grep -qx "BUILD_PROVIDERS=\"codex\"" $ICONF'
+check "installer --agy: the sign-in line runs agy login inside the container, with only its own directory mounted and no Keychain (no terminal here: printed)" 'grep -q "^  docker run --rm -it --pull never --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges -v $T/home/.config/agent-team/agy-home:/home/codex/.gemini sha256:[0-9]* env TZ=UTC GEMINI_FORCE_FILE_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=1 agy login --no-browser$" $T/insta && ! grep -q -e "Keychain" -e "find-generic-password" -e "-v $T/home/\.gemini" -e "-v $T/home:" $ST/docker && ! grep "docker run" $T/insta | grep -q -e "Keychain" -e "-v $T/home/\.gemini" -e "-v $T/home:"'
+check "installer --agy: an empty sign-in directory fails the trial, and the installer says agy is not ready" 'grep -q "missing or empty" $T/insta && grep -q "agy är inte redo" $T/insta'
+echo TOKEN > "$T/home/.config/agent-team/agy-home/t"
+(cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --agy > "$T/insta" 2>&1); irc=$?
+check "installer --agy with a sign-in in place: the trial is green and agy is still not switched on" '[ "$irc" = 0 ] && grep -q "all three hold" $T/insta && grep -q "INTE påslagen" $T/insta && grep -qx "BUILD_PROVIDERS=\"codex\"" $ICONF && [ "$(grep -c "^AGY_HOME=" $ICONF)" = 1 ]'
+{ cat "$ICONF"; echo 'CODEX_CONTAINER_USER=0:0'; } > "$T/iconf.root"; cp "$ICONF" "$T/iconf.user"; cp "$T/iconf.root" "$ICONF"
+(cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --agy > "$T/insta" 2>&1); irc=$?
+check "installer --agy with CODEX_CONTAINER_USER=0:0: refused, agy is not signed in as root" '[ "$irc" = 1 ] && grep -q "aldrig 0" $T/insta && ! grep -q "agy login" $T/insta'
+cp "$T/iconf.user" "$ICONF"
+# the installer uses the same check, before it makes, chmods or mounts anything (#98 M1)
+cp "$ICONF" "$T/iconf.keep"; mkdir -p "$T/home/x"; ln -s "$T/home/Library" "$T/ln-ilib"
+for bad in "$T/home/x/../.gemini" "$T/home//Library/agy" "$T/ln-ilib/agy" "$T/home/.codex/agy" "$T/home/." "$T/home/Library/Keychains" "$T"; do
+  { grep -v '^AGY_HOME=' "$T/iconf.keep"; printf 'AGY_HOME="%s"\n' "$bad"; } > "$ICONF"; : > "$ST/docker"
+  (cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --agy > "$T/insta" 2>&1); irc=$?
+  check "installer --agy with AGY_HOME ${bad#$T/}: refused before anything is built, made or mounted" '[ "$irc" = 1 ] && grep -q "egen mapp" $T/insta && ! grep -q -e "^docker build" -e "^docker run" $ST/docker && [ ! -e "$T/home/Library/agy" ] && [ ! -e "$T/home/.codex/agy" ] && ! grep -q "agy login" $T/insta'
+done
+mkdir -p "$T/own"; ln -s "$T/own" "$T/ln-own"
+{ grep -v '^AGY_HOME=' "$T/iconf.keep"; printf 'AGY_HOME="%s"\n' "$T/ln-own/new/agy"; } > "$ICONF"
+(cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --agy > "$T/insta" 2>&1); irc=$?
+TP="$(cd "$T" && pwd -P)"
+check "installer --agy with a new AGY_HOME through a symlink: the resolved path is made, written and mounted" '[ -d "$T/own/new/agy" ] && [ "$(grep -c "^AGY_HOME=\"$TP/own/new/agy\"$" $ICONF)" = 1 ] && grep -q -- "-v $TP/own/new/agy:/home/codex/.gemini " $T/insta && ! grep -q -- "-v [^ ]*ln-own" $T/insta'
+cp "$T/iconf.keep" "$ICONF"
+: > "$ST/docker"; (cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --container > "$T/instc" 2>&1); irc=$?
+check "installer --container after --agy: the image keeps agy, no sign-in is asked for" '[ "$irc" = 0 ] && grep -q "^docker build .* --build-arg AGY=1 " $ST/docker && ! grep -q "agy login" $ST/docker'
+printf 'ENABLED=1\nWORK_DIR=%s/work\nCODEX_CONTAINER=0\nCODEX_IMAGE=\n' "$T" > "$ICONF"
+(cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --agy > "$T/insta" 2>&1); irc=$?
+check "installer --agy without container mode: refused, nothing built" '[ "$irc" = 1 ] && grep -q "bara i containern" $T/insta && ! grep -q "^AGY_HOME=" $ICONF'
+check "the image: agy only on the build argument, installed as the container's user, no sign-in baked in" 'D="$SKILL/assets/codex-cli/Dockerfile"; grep -q "^ARG AGY=0$" $D && sed -n "/^USER codex$/,\$p" $D | grep -q "antigravity.google/cli/install.sh" && ! grep -qi -e "oauth" -e "token=" $D'
 check "the image: Node 22, Go, Python 3, git, jq and chromium; no gh, no sudo, not root" 'D="$SKILL/assets/codex-cli/Dockerfile"; grep -q "^FROM node:22" $D && grep -q "go.dev/dl" $D && grep -qw python3 $D && grep -qw jq $D && grep -qw chromium $D && grep -q "^USER codex$" $D && ! grep -v "^#" $D | grep -qwE "gh|sudo"'
 
 # every order that waits says so: a second repo's order too, not only the first one found (the watchdog reads each)

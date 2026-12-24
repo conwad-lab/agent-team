@@ -34,7 +34,8 @@ check "clock: date and time (UTC host)" '[ "$E1" = 1797898860 ]'
 check "clock: ordinals 1st 2nd 3rd 4th" '[ -n "$(provider_parse_clock "Jan 1st, 2027 1:05 PM")" ] && [ -n "$(provider_parse_clock "Jan 2nd, 2027 1:05 PM")" ] && [ -n "$(provider_parse_clock "Jan 3rd, 2027 1:05 PM")" ] && [ -n "$(provider_parse_clock "Jan 4th, 2027 1:05 PM")" ]'
 unset PROVIDER_NOW
 E2="$(provider_parse_clock '7:32 PM')"; REAL=$(date +%s)
-check "clock: a time of day is today or tomorrow, never in the past" '[[ "$E2" =~ ^[0-9]+$ ]] && [ "$E2" -gt "$REAL" ] && [ "$E2" -le $((REAL + 86400)) ]'
+# never more than the "just passed" ten minutes back (S1 of #89): a plain "-gt now" made this test red every day 19:32-19:42 UTC
+check "clock: a time of day is today or tomorrow, never in the past" '[[ "$E2" =~ ^[0-9]+$ ]] && [ "$E2" -gt $((REAL - 600)) ] && [ "$E2" -le $((REAL + 86400)) ]'
 check "clock: nonsense gives nothing" '[ -z "$(provider_parse_clock "soon")" ]'
 export PROVIDER_NOW=$NOW
 
@@ -178,4 +179,54 @@ if [ "$(TZ=Europe/Stockholm date -d '2027-07-01 12:00' +%z 2>/dev/null || TZ=Eur
   check "N6: on the 25-hour day itself, 11:00 PM read at 23:30 is tomorrow's" 'dst "2026-10-25 23:30:00" "11:00 PM" "2026-10-26 23:00:00"'
   export TZ=UTC; unset PROVIDER_NOW
 fi
+
+# ---- story AF1: agy as a known provider: its quota line, the "Resets in" span and the usage reading
+export PROVIDER_NOW=$NOW
+check "provider_known: agy" 'provider_known agy'
+printf 'working...\nerror: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 31h0m14s.\n' > "$T/a1"
+printf 'FAIL api.test.js\n  expected 429, quota reached in fixture\n' > "$T/a2"
+printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at 7:32 PM.\n' > "$T/a3"
+check "agy quota row: its own error line hits; a test's text hits neither row; Codex's line is not agy's" 'provider_quota agy "$T/a1" && ! provider_quota agy "$T/a2" && ! provider_quota codex "$T/a2" && ! provider_quota agy "$T/a3" && provider_quota codex "$T/a3"'
+check "span: hours, minutes and seconds; minutes alone; days; nonsense and empty give nothing" '[ "$(provider_span 31h0m14s)" = 111614 ] && [ "$(provider_span 45m)" = 2700 ] && [ "$(provider_span "2d 3h")" = 183600 ] && [ -z "$(provider_span soon)" ] && [ -z "$(provider_span "")" ] && [ "$(provider_span 08m09s)" = 489 ]'
+check "Resets in <span>: the end time is now plus the span plus a minute" '[ "$(provider_reset_epoch "$T/a1")" = $((NOW + 111614 + 60)) ]'
+rm -f "$WORK_DIR"/.provider-*
+E="$(provider_cool agy "$T/a1")"
+check "cool agy: until the span it named; Codex is not cooling" '[ "$E" = $((NOW + 111674)) ] && provider_cooling agy && ! provider_cooling codex && [ "$(provider_pick "codex agy")" = codex ] && [ "$(provider_pick "agy codex")" = codex ]'
+printf 'error: quota reached. Resets in 0s.\n' > "$T/a4"; rm -f "$WORK_DIR"/.provider-*
+check "a span of nothing: the fallback cooldown" '[ "$(provider_cool agy "$T/a4")" = $((NOW + 3600)) ]'
+rm -f "$WORK_DIR"/.provider-*
+# a pre-check the caller defines decides before any call; without one the provider is simply picked
+provider_precheck_agy() { [ "${AGY_GO:-1}" = 1 ]; }
+echo $((NOW + 500)) > "$WORK_DIR/.provider-out.codex"
+check "pick: Codex cooling, agy's pre-check says go: agy; says no: nothing" '[ "$(provider_pick "codex agy")" = agy ] && [ -z "$(AGY_GO=0 provider_pick "codex agy")" ]'
+unset -f provider_precheck_agy; rm -f "$WORK_DIR"/.provider-*
+U='Model quota
+  Weekly Limit Remaining: 88% (resets Dec 28, 2026)
+  5h Limit Remaining    9.5 %   resets 21:00
+  Used this week: 100%'
+check "usage: the lowest remaining per cent, decimals cut, a line that is not about what remains ignored" '[ "$(provider_usage_left "$U")" = 9 ]'
+check "usage: only the lines a match names" '[ "$(provider_usage_left "$U" weekly)" = 88 ]'
+check "usage: colour codes and CRLF do not hide it" '[ "$(provider_usage_left "$(printf "\033[32mWeekly Limit Remaining\033[0m 41%%\r\n")")" = 41 ]'
+check "usage: nothing readable, or a number over 100, gives nothing and is no error under errexit and pipefail" '[ -z "$(provider_usage_left "quota: fine")" ] && [ -z "$(provider_usage_left "Remaining: 250%")" ] && (set -euo pipefail; x="$(provider_usage_left "no such line")"; [ -z "$x" ])'
+# provider_own_dir: a sign-in directory is judged by where it leads (#98 M1)
+OH="$T/ownhome"; mkdir -p "$OH/Library/Keychains" "$OH/.gemini/antigravity-cli" "$OH/.codex" "$OH/x" "$OH/.config/agent-team/agy-home" "$T/elsewhere"
+OHP="$(cd "$OH" && pwd -P)"; TPH="$(cd "$T" && pwd -P)"
+ln -s "$OH/.gemini" "$T/l-gemini"; ln -s "$OH/Library" "$T/l-lib"; ln -s "$OH" "$T/l-home"; ln -s "$OH/.config/agent-team/agy-home" "$T/l-good"; ln -s "$T/gone" "$T/l-gone"
+own() { HOME="$OH" provider_own_dir "$@"; }
+check "own dir: a directory of its own is printed resolved, also through a symlink, a doubled slash and a .." '[ "$(own "$OH/.config/agent-team/agy-home")" = "$OHP/.config/agent-team/agy-home" ] && [ "$(own "$T/l-good")" = "$OHP/.config/agent-team/agy-home" ] && [ "$(own "$OH//x/../.config/agent-team/agy-home/")" = "$OHP/.config/agent-team/agy-home" ] && [ "$(own "$T/elsewhere")" = "$TPH/elsewhere" ]'
+for bad in "$T/l-gemini" "$T/l-lib" "$T/l-lib/Keychains" "$T/l-home" "$OH//Library" "$OH/x/../Library/Keychains" "$OH/x/../.gemini" "$OH/." "$OH" "$OH/.codex" "$OH/.gemini/antigravity-cli" "$T/l-home/.gemini" "$T" "/" "$T/l-gone" "$T/none" "relative/dir" ""; do
+  check "own dir: '${bad#$T/}' is refused" '! own "$bad" > "$T/own.out" && [ ! -s "$T/own.out" ]'
+done
+mkdir -p "$T/a:b" "$T/a,b"
+check "own dir: a path with ':' or ',' is refused (docker reads them in a mount)" '! own "$T/a:b" >/dev/null && ! own "$T/a,b" >/dev/null'
+check "own dir, new: a directory not there yet is resolved from its nearest parent" '[ "$(own "$OH/.config/new/agy" new)" = "$OHP/.config/new/agy" ] && [ "$(own "$T/l-good/sub" new)" = "$OHP/.config/agent-team/agy-home/sub" ] && [ ! -e "$OH/.config/new" ]'
+for bad in "$OH/Library/new" "$T/l-lib/new/agy" "$OH/x/../.gemini/new" "$OH/.codex/new" "$OH/library/new" "$OH/.GEMINI" "$OH/.config/new/../../Library" "$OH/.config/new/./agy" "$T/l-gone/agy"; do
+  check "own dir, new: '${bad#$T/}' is refused" '! own "$bad" new > "$T/own.out" && [ ! -s "$T/own.out" ]'
+done
+mkdir -p "$OH/.ssh" "$OH/.claude/x"
+for bad in "$OH/.ssh" "$OH/.claude/x" "$OH/.config" "$OH/.config/agent-team" "$OH/x/../.config/agent-team/"; do
+  check "own dir: '${bad#$T/}' is refused" '! own "$bad" > "$T/own.out" && [ ! -s "$T/own.out" ]'
+done
+check "own dir: no error under errexit and pipefail for a good path, and a missing HOME refuses" '(set -euo pipefail; x="$(own "$T/elsewhere")"; [ -n "$x" ]) && ! HOME="$T/no-home" provider_own_dir "$T/elsewhere" >/dev/null'
+unset PROVIDER_NOW
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi
