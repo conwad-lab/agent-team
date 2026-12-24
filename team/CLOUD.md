@@ -38,7 +38,7 @@ A `codex-cli` story gets a Builder only on: a plan attack (Flow 3a, first); `bou
 5. **Stop the rounds** when, on the current head, every requested review has finished (a review or 👍; 👀 means wait) with no new P0/P1 or Must fix and every finding is answered, or after three rounds (say so). [B9] Except under Flow 4’s Codex-judged route, mark the PR ready (`gh pr ready`, or the REST route a GraphQL 403 names); a failing check is fixed with one Codex round. [B10] Message the Coordinator `NNN ready for judge: PR #<n>, <rounds> Codex rounds, <open disputes or "no open disputes">` only when, on the head after ready, the first stop condition holds and every required check is **green**. [B11]
    **Green**: ran after ready and passed; `skipped` is not, except a change-classifier skip as `SETUP.md` § Walls in full (Green) says, binding as if it stood here. [B12]
 6. **On `request-changes`:** answer every Judge M and S, fix, push, request one Codex round, and message the Coordinator when step 5 holds again. [B13]
-7. **Push economy.** One push per round (fix, tests, response file). Merge the default branch when the Judge asks ([J8]) or the workflow says so. Cap: `SETUP.md` step 10. [B16]
+7. **Push economy.** One push per round. Merge the default branch when the Judge asks ([J8]) or the workflow says so. Cap: `SETUP.md` step 10. [B16]
 
 ## Judge
 
@@ -84,7 +84,7 @@ These exceptions stop this PR. Other work continues. [H1]
 
 ## Routines
 
-One routine per project, daily. Its first run each week reads the **Signal sources** and writes rows with evidence under **Förslag**, never **Kö** except kinds listed under **Auto-queue**. [R1]
+One scheduled routine per project, daily. Its first run each week reads the **Signal sources** and writes rows with evidence under **Förslag**, never **Kö** except kinds listed under **Auto-queue**. [R1]
 
 **Watch**, every run: `bin/watch --board <project folder>/BOARD.md <team repos>` writes the board, lists stalls, skips PRs commented `Parked until YYYY-MM-DD: <reason>` until then. [R8] It re-requests a `codex-retry` review once, a `codex-quota` head once per run, no card before 72 hours; `poller-down` gets the card in `CODEX-CLI.md` [K8]; other stalls, `blind` and exit 2 included, share one. [R7]
 
@@ -110,7 +110,7 @@ One digest per active day, none on quiet days: merges (on agreement with a link,
 
 - Builder and Judge watch their PR until merged, closed or escalated, waking on events and messages. Re-ping each commit only once plus once per routine run on `codex-quota`. An `@codex` task or CLI order wakes nobody; its poster (Coordinator for CLI) sets 15-minute and one-hour reminders. [Q1]
 
-- Resolve Builder and Judge threads when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, and splits long driving or design threads at the next deliverable. [Q5]
+- Resolve Builder and Judge threads when their PR merges or closes, or their card is posted and nothing else is theirs. The Coordinator starts a fresh Judge after about five PRs or 150k context tokens, whichever comes first, and splits long driving or design threads at the next deliverable. [Q5]
 
 ## Runner and minutes
 
