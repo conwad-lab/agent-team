@@ -67,31 +67,31 @@ calls=""
 fake_run() { calls="$calls $1"; case "$FAKE_MODE" in quota) printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1 ;; red) printf 'tests red\n' > "$OUT"; CRC=1 ;; ok) : > "$OUT"; CRC=0 ;; esac; KILLED=""; }
 resets=0; fake_reset() { resets=$((resets + 1)); }
 OUT="$T/out"; provider_ok codex
-FAKE_MODE=quota; calls=""; provider_chain "codex" fake_run fake_reset; rc=$?
+FAKE_MODE=quota; calls=""; provider_chain "codex" fake_run fake_reset; rc=$PROVIDER_OUT
 check "chain: the only provider hits quota: none left, cooling, reset once" '[ "$rc" = 1 ] && [ "$calls" = " codex" ] && provider_cooling codex && [ "$resets" = 1 ] && [ -z "$PROVIDER_USED" ]'
-calls=""; provider_chain "codex" fake_run fake_reset; rc=$?
+calls=""; provider_chain "codex" fake_run fake_reset; rc=$PROVIDER_OUT
 check "chain: a cooling provider is not called" '[ "$rc" = 1 ] && [ -z "$calls" ]'
-provider_ok codex; FAKE_MODE=red; calls=""; provider_chain "codex" fake_run fake_reset; rc=$?
+provider_ok codex; FAKE_MODE=red; calls=""; provider_chain "codex" fake_run fake_reset; rc=$PROVIDER_OUT
 check "chain: a failure that is no quota ends the chain, cools nothing" '[ "$rc" = 0 ] && [ "$PROVIDER_USED" = codex ] && ! provider_cooling codex'
 # two names: the second is any name the pick accepts; provider_pick is list-driven, provider_known is the caller's check
 provider_ok codex; FAKE_MODE=quota; calls=""
 fake_run2() { calls="$calls $1"; if [ "$1" = codex ]; then printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1; else : > "$OUT"; CRC=0; fi; KILLED=""; }
-provider_chain "codex second" fake_run2 fake_reset; rc=$?
+provider_chain "codex second" fake_run2 fake_reset; rc=$PROVIDER_OUT
 check "chain: quota moves on to the next provider, which finishes" '[ "$rc" = 0 ] && [ "$calls" = " codex second" ] && [ "$PROVIDER_USED" = second ] && [ "$PROVIDER_FROM" = codex ]'
 provider_ok codex; provider_ok second
 provider_precheck_second() { return 1; }
-calls=""; provider_chain "second codex" fake_run2 fake_reset; rc=$?
+calls=""; provider_chain "second codex" fake_run2 fake_reset; rc=$PROVIDER_OUT
 check "chain: a provider whose pre-check says spent is skipped without a call" '[ "$calls" = " codex" ] && [ "$rc" = 1 ]'
 unset -f provider_precheck_second
 provider_ok codex; provider_ok second
 fake_killed() { calls="$calls $1"; printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1; KILLED="time limit"; }
-calls=""; provider_chain "codex second" fake_killed fake_reset; rc=$?
+calls=""; provider_chain "codex second" fake_killed fake_reset; rc=$PROVIDER_OUT
 check "chain: a run stopped by the time limit is not read as quota" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
 
 # another run's quota hit, recorded while this run was going, is not cleared by this run's success
 provider_ok codex
 slow_ok() { calls="$calls $1"; PROVIDER_NOW=$((NOW + 60)) provider_cool codex "$T/none" >/dev/null; : > "$OUT"; CRC=0; KILLED=""; }
-provider_chain "codex" slow_ok fake_reset; rc=$?
+provider_chain "codex" slow_ok fake_reset; rc=$PROVIDER_OUT
 check "chain: a success keeps a cooldown recorded by another run during it" '[ "$rc" = 0 ] && [ -f "$WORK_DIR/.provider-out.codex" ] && [ -f "$WORK_DIR/.provider-hist.codex" ]'
 PROVIDER_NOW=$((NOW + 120)); export PROVIDER_NOW
 provider_ok codex $((NOW + 200))
@@ -101,7 +101,7 @@ PROVIDER_NOW=$NOW
 # a failure the caller knows is not the quota (the container's install) is not read as one
 provider_ok codex
 fake_install() { calls="$calls $1"; printf 'npm ERR! 429 Too Many Requests\n' > "$OUT"; CRC=97; KILLED=""; NOT_QUOTA=1; }
-calls=""; provider_chain "codex" fake_install fake_reset; rc=$?; NOT_QUOTA=0
+calls=""; provider_chain "codex" fake_install fake_reset; rc=$PROVIDER_OUT; NOT_QUOTA=0
 check "chain: NOT_QUOTA keeps an install failure from cooling the provider" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
 # a carriage return in the output does not eat a letter r of the month ("Mar", BSD sed read \r as the letter)
 printf 'You have hit your usage limit. try again at Mar 5th, 2027 1:05 PM.\r\n' > "$T/qr"
@@ -114,7 +114,18 @@ printf 'You have hit your usage limit.\n' > "$T/noend"
 check "reset time: no 'try again at' under pipefail is empty, not an error" '(set -eo pipefail; [ -z "$(provider_reset_epoch "$T/noend")" ]; provider_cool codex "$T/noend" >/dev/null)'
 provider_ok codex
 # NOT_QUOTA is reset before each call: a mark left by an earlier chain does not hide this run's quota
-FAKE_MODE=quota; calls=""; NOT_QUOTA=1; provider_chain "codex" fake_run fake_reset; rc=$?
+FAKE_MODE=quota; calls=""; NOT_QUOTA=1; provider_chain "codex" fake_run fake_reset; rc=$PROVIDER_OUT
 check "chain: NOT_QUOTA from an earlier call is cleared before the next" '[ "$rc" = 1 ] && provider_cooling codex'
+
+# a reader on another run never sees a half-written cooldown file (it would remove it as damaged)
+rm -f "$WORK_DIR"/.provider-*; provider_cool codex "$T/none" >/dev/null
+( i=0; while [ "$i" -lt 150 ]; do provider_cool codex "$T/none" >/dev/null; i=$((i + 1)); done ) &
+WR=$!; gone=0
+while kill -0 "$WR" 2>/dev/null; do provider_cooling codex >/dev/null; [ -f "$WORK_DIR/.provider-out.codex" ] || gone=1; done
+wait "$WR"
+check "cooldown file: written aside and moved in, never removed by a concurrent reader" '[ "$gone" = 0 ] && [ -f "$WORK_DIR/.provider-out.codex" ] && [ -z "$(ls -a "$WORK_DIR" | grep "\.provider-.*\.[0-9][0-9]*$")" ]'
+provider_ok codex
+# errexit must stay on inside the build chain: the poller never calls run_build on the left of ||
+check "poller: run_build is called plain" '! grep -E "run_build .*(\|\||&&)" "$SKILL/bin/codex-cli-poll"'
 
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

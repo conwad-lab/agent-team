@@ -427,7 +427,7 @@ if [ "$BOX" = 1 ] && [ "$KIND" = build ] && [[ " $CODEX_FIX_REPOS " == *" $REPO 
 fi
 START=$(date +%s)
 OUTCOME=""; REASON=""; HINDER="—"; PR_URL=""; HEAD_SHA=""; TEST_RESULT="not run"; PROOF_RESULT="not run"; TAIL=""
-PROVIDER_USED=""; PROVIDER_FROM=""; RUN_PROMPT=""; RUN_NAME=""
+PROVIDER_USED=""; PROVIDER_FROM=""; PROVIDER_OUT=0; RUN_PROMPT=""; RUN_NAME=""
 RUN_MODEL="$MODEL"
 WT=""; CLONE=""; WT_GD=""; INSTALL_CMD=""
 
@@ -757,7 +757,7 @@ reset_tree() { # the work tree and Codex's last message back at the start of the
   else git -C "$WT" reset --hard -q && git -C "$WT" clean -fdq; fi
   rm -f "$LAST"
 }
-run_build() { # PROMPT NAME: 0 when a run ended the chain, 1 when every provider is out
+run_build() { # PROMPT NAME: sets PROVIDER_OUT=1 when every provider is out. Called plain, never on the left of ||: errexit and the ERR trap stay on inside
   RUN_PROMPT="$1"; RUN_NAME="$2"
   provider_chain "$BUILD_PROVIDERS" run_provider reset_tree
 }
@@ -855,7 +855,8 @@ commit_work() { # MSG
   if [ "$BOX" = 1 ]; then git -C "$WT" reset -q --hard HEAD && git -C "$WT" clean -fdq || bounce "worktree reset failed"; fi   # the host worktree follows the commit; nothing reads its files
 }
 
-run_build "$PROMPT" "$BOX_NAME" || wait_out
+run_build "$PROMPT" "$BOX_NAME"
+if [ "$PROVIDER_OUT" = 1 ]; then wait_out; fi
 read_result
 if [ "$KIND" = build ]; then msg="$PR_TITLE"; else msg="$(printf '%s' "${BRANCH#feat/}" | cut -d- -f1): fix from Codex CLI order $ORDER_ID"; fi
 commit_work "$msg"
@@ -994,7 +995,8 @@ $output
   # Never accept a previous turn's Hinder line if this one writes no message.
   rm -f "$LAST" "$RUN_DIR/codex-home/last.md" || bounce "could not clear last message"
   HINDER="—"; TAIL=""
-  run_build "$prompt" "$BOX_NAME-f$FIX_N" || bounce_keep "fix round $FIX_N: every provider is out (quota)"
+  run_build "$prompt" "$BOX_NAME-f$FIX_N"
+  if [ "$PROVIDER_OUT" = 1 ]; then bounce_keep "fix round $FIX_N: every provider is out (quota)"; fi
   read_result
   [ "$BLOCKED" = 0 ] || bounce_keep "fix round $FIX_N blocked: $HINDER"
   commit_work "$msg (fix round $FIX_N)"

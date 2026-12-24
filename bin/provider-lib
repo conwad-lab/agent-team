@@ -104,8 +104,9 @@ provider_cool() {
     [ "$mins" -le 360 ] || mins=360
     end=$(( now + mins * 60 ))
   fi
-  printf '%s\n' "$end" > "$(provider_out_file "$name")"
-  printf '%s %s\n' "$n" "$now" > "$h"
+  # written aside and moved in: a reader on another run never sees a half-written file (and removes it as damaged)
+  printf '%s\n' "$end" > "$(provider_out_file "$name").$$" && mv -f "$(provider_out_file "$name").$$" "$(provider_out_file "$name")"
+  printf '%s %s\n' "$n" "$now" > "$h.$$" && mv -f "$h.$$" "$h"
   echo "$end"
 }
 
@@ -140,13 +141,14 @@ provider_iso() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1
 # whose output shows a spent quota cools the provider down, calls RESETFN (the work tree back to its start) and goes
 # on with the next provider; each provider gets one try. Any other result ends the chain.
 # Sets PROVIDER_USED (the provider whose run ended the chain) and PROVIDER_FROM (the one before it that hit its quota).
-# Returns 0 when a run ended the chain, 1 when no provider is left (all cooling, or all just hit their quota).
+# Always returns 0, so a caller can keep errexit on (a command on the left of `||` runs without it): PROVIDER_OUT is 1
+# when no provider is left (all cooling, or all just hit their quota), else 0.
 provider_chain() {
   local left="$1" p rest q t0
-  PROVIDER_USED=""; PROVIDER_FROM=""
+  PROVIDER_USED=""; PROVIDER_FROM=""; PROVIDER_OUT=0
   while :; do
     p="$(provider_pick "$left")"
-    [ -n "$p" ] || return 1
+    [ -n "$p" ] || { PROVIDER_OUT=1; return 0; }
     t0="$(provider_now)"
     NOT_QUOTA=0
     "$2" "$p"

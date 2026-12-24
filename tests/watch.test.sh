@@ -458,6 +458,15 @@ prepo p9 "[$(iss 1 '' | sed 's/,$//')]"
 pc p9 1 <<< "[$(cm 11 conwad-lab $((4*H)) "$ORDER")$(cm 12 conwad-lab $((3*H+60)) "$WAITOLD" | sed 's/,$//')]"
 run o/p9
 check "poller-down: a wait that ended long ago is a stall again (AC1)" 'has "^o/p9	poller-down	order #1:"'
+# the wait is the poller saying no order is taken: it covers an order posted after it too
+prepo p10 "[$(iss 1 '' | sed 's/,$//')]"
+pc p10 1 <<< "[$(cm 11 conwad-lab 3000 "$ORDER")$(cm 12 conwad-lab 2900 "$WAITOK")$(cm 13 conwad-lab 1500 "$ORDER" | sed 's/,$//')]"
+run o/p10
+check "poller-down: an unexpired wait covers an order with a higher comment id (AC1)" '! has "poller-down"'
+prepo p11 "[$(iss 1 '' | sed 's/,$//')]"
+pc p11 1 <<< "[$(cm 11 conwad-lab 3000 "$ORDER")$(cm 12 mallory 2900 "$WAITOK")$(cm 13 conwad-lab 1500 "$ORDER" | sed 's/,$//')]"
+run o/p11
+check "poller-down: a stranger's wait covers nothing (AC1)" 'has "^o/p11	poller-down"'
 prepo p7 "[$(iss 1 '')$(iss 2 '')$(iss 4 '' | sed 's/,$//')]"
 pc p7 1 <<< "[$(cm 11 conwad-lab $((3*H)) "$ORDER")$(cm 12 mallory $((2*H)) 'codex-cli: started x on y for 11' | sed 's/,$//')]"
 pc p7 2 <<< "[$(cm 21 conwad-lab $((2*H)) "$ORDER" | sed 's/,$//')]"
