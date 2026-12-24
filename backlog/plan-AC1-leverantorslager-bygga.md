@@ -3,7 +3,7 @@ id: rulebook-AC1
 verdict: plan
 ---
 
-# Plan AC1 (v0.8.35): the poller moves on when a provider's quota is spent
+# Plan AC1 (v0.8.38): the poller moves on when a provider's quota is spent
 
 Story: `backlog/story-AC1-leverantorslager-bygga.md`. Repo conwad-lab/agent-team, base main 058412c. Branch `rulebook/v0.8.35-provider-quota-switch`. Built directly by the Builder thread (Rulebook story, a poller change that the host runs), as the PR's plan.
 

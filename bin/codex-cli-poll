@@ -79,10 +79,11 @@ CODEX_AUTH="${CODEX_AUTH:-${CODEX_HOME:-$HOME/.codex}/auth.json}"
 # shellcheck disable=SC1091
 . "$(dirname "$0")/provider-lib"
 [[ "$PROVIDER_COOLDOWN_MIN" =~ ^[1-9][0-9]*$ ]] || { echo "codex-cli-poll: PROVIDER_COOLDOWN_MIN must be a whole number of 1 or more, not '$PROVIDER_COOLDOWN_MIN'" >&2; exit 2; }
+[ -n "$(printf '%s' "$BUILD_PROVIDERS" | tr -d '[:space:]')" ] || { echo "codex-cli-poll: BUILD_PROVIDERS is empty" >&2; exit 2; }
+[[ "$BUILD_PROVIDERS" =~ ^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$ ]] || { echo "codex-cli-poll: BUILD_PROVIDERS is a space-separated list of provider names, not '$BUILD_PROVIDERS'" >&2; exit 2; }
 for p in $BUILD_PROVIDERS; do
   provider_known "$p" || { echo "codex-cli-poll: BUILD_PROVIDERS names '$p', which is not a provider this poller can run (team/CODEX-CLI.md § Providers)" >&2; exit 2; }
 done
-[ -n "$(printf '%s' "$BUILD_PROVIDERS" | tr -d '[:space:]')" ] || { echo "codex-cli-poll: BUILD_PROVIDERS is empty" >&2; exit 2; }
 [[ "$MAX_RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "codex-cli-poll: MAX_RUNS must be a whole number of 1 or more, not '$MAX_RUNS'" >&2; exit 2; }
 [[ "$MIN_FREE_GB" =~ ^[0-9]+$ ]] || { echo "codex-cli-poll: MIN_FREE_GB must be a whole number, not '$MIN_FREE_GB'" >&2; exit 2; }
 case "$WORK_DIR" in
@@ -398,7 +399,10 @@ order_of() {
 
 post_wait() { # REPO ISSUE: one comment that every provider is out until the earliest end time, not again for the same time
   local e iso last
-  e="$(provider_earliest "$BUILD_PROVIDERS" || true)"; iso="$(provider_iso "${e:-$(date +%s)}")"
+  e="$(provider_earliest "$BUILD_PROVIDERS" || true)"; WAIT_ISO=""
+  # no end time (a provider that is out without a cooldown): no comment, a fresh "now" would make every tick post another
+  [ -n "$e" ] || return 0
+  iso="$(provider_iso "$e")"
   last="$(comments "$1" "$2" | jq -r --arg trust "$TRUST_LC" '($trust | split(" ") | map(select(. != ""))) as $tr
       | [.[] | select(((.user.login | ascii_downcase) as $u | $tr | index($u)) != null and (.body // "" | test("^codex-cli: waiting")))]
       | sort_by(.id) | last | .body // ""' 2>/dev/null || true)"
@@ -789,7 +793,7 @@ reset_tree() { # the work tree and Codex's last message back at the start of the
   else
     # two commands, not one && list: a failing reset must stop the run (errexit), not leave the old tree behind
     git -C "$WT" reset --hard -q
-    git -C "$WT" clean -fdq
+    git -C "$WT" clean -ffdq
   fi
   rm -f "$LAST"
 }
@@ -799,7 +803,7 @@ run_build() { # PROMPT NAME: sets PROVIDER_OUT=1 when every provider is out. Cal
 }
 wait_out() { # every provider is out before a run finished: no outcome, the order stays pending, one waiting comment
   local iso
-  post_wait "$REPO" "$ISSUE"; iso="$WAIT_ISO"
+  post_wait "$REPO" "$ISSUE"; iso="${WAIT_ISO:-unknown}"
   trap - ERR
   rm -f "$WORK_DIR/wt/$RUN_ID.mark" "$WORK_DIR/wt/$RUN_ID.diff" "$WORK_DIR/wt/$RUN_ID.diff.names" "$WORK_DIR/wt/$RUN_ID.pr.json"
   if [ -n "$RUN_DIR" ]; then box_sweep "$RUN_ID"; rm -rf "$RUN_DIR"; fi

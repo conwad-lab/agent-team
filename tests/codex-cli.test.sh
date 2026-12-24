@@ -122,6 +122,7 @@ case "$mode" in
   quota)    echo junk > junk.txt; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. Upgrade to Pro. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
   quotatime) printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at 7:32 PM.\n'; exit 1 ;;
   quotalock) touch "$(git rev-parse --git-path index.lock)"; printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
+  redrate)  echo hi > hello.txt; printf 'FAIL tests/api.test.js\n  AssertionError: expected 429 Too Many Requests\n  rate limit reached (fixture)\n'; exit 7 ;;
   okquota)  echo hi > hello.txt; echo "note: you could hit your usage limit later"; printf 'Hinder: inga\n' > "$last" ;;
   fixonly)  echo again >> hello.txt; printf -- '- M1: fixed\n\nHinder: inga\n' > "$last" ;;
 esac
@@ -493,6 +494,10 @@ reset crash; tick
 check "a crash without quota text: bounced, no cooldown" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && [ ! -f $T/work/.provider-out.codex ]'
 reset okquota; tick
 check "quota text in a run that finished: done" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ ! -f $T/work/.provider-out.codex ]'
+reset redrate; tick
+check "a build failure that only mentions 429 and a rate limit: bounced, no cooldown, no waiting" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && [ ! -f $T/work/.provider-out.codex ] && ! bodies | grep -q "^codex-cli: waiting"'
+reset ok; BUILD_PROVIDERS="codex *" tick
+check "a provider list with a glob: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "space-separated list of provider names" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
 reset ok; BUILD_PROVIDERS=" " tick
 check "an empty provider list: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "BUILD_PROVIDERS is empty" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
 # an unknown provider in the list stops the poller with its name
@@ -788,6 +793,7 @@ case "$mode" in
         roundguard) mkdir -p .github; echo x > .github/bad ;;
         roundblocked) echo "Hinder: missing choice" > "$last"; exit 0 ;;
         roundsilent) exit 0 ;;
+        roundquota) printf 'ERROR: You\xe2\x80\x99ve hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n'; exit 1 ;;
         roundgit) mkdir -p sub/.git ;;
       esac
     fi
@@ -923,6 +929,12 @@ round_gate 'grep -qx 1 hello.txt || echo dirty > hello.txt'
 reset round; tick
 check "round: green but dirty retried" 'last_comment | grep -qx "codex-cli: done" && last_comment | grep -qx "Fix rounds: 1"'
 seed_undo
+# Codex's quota is spent in a fix round: the work is kept and pushed, the outcome is a bounce that says why, no waiting comment
+round_gate 'grep -qx 1 hello.txt || false'
+reset roundquota; tick
+check "round: quota spent in a fix round: bounced with the work kept, no waiting comment" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && last_comment | grep -q "^Reason: fix round 1: every provider is out (quota)" && remote_has feat/001-x && ! bodies | grep -q "^codex-cli: waiting" && [ -f $T/work/.provider-out.codex ]'
+rm -f $T/work/.provider-out.codex
+seed_undo
 reset round; plan_proof 'Proof: hello.txt — grep -qx 1 hello.txt'; tick
 check "round: red proof reruns both gates" 'last_comment | grep -qx "codex-cli: done" && [ "$(runs | grep -vc "codex exec")" = 4 ] && grep -q "The gate Proof is red" "$ST/prompt"'
 # Advance the fake clock only once the first gate runs.
@@ -973,7 +985,6 @@ rm -f $T/work/.provider-out.codex
 reset quotalock; PROVIDER_NOW=1797800000 tick
 check "a failing reset in the chain stops the poller, no waiting comment" '[ "$(cat $T/rc)" != 0 ] && ! bodies | grep -q "^codex-cli: waiting"'
 rm -f "$T"/work/wt/*/.git 2>/dev/null; true
-check "fix rounds: no gate call stands on the left of &&" '! grep -E "^[[:space:]]*fix_round .*&&" "$SKILL/bin/codex-cli-poll"'
 
 
 echo

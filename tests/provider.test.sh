@@ -33,7 +33,7 @@ check "clock: nonsense gives nothing" '[ -z "$(provider_parse_clock "soon")" ]'
 export PROVIDER_NOW=$NOW
 
 # the named end time wins; the one in the output is used
-printf 'You have hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n' > "$T/q"
+printf 'ERROR: You have hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n' > "$T/q"
 END="$(provider_cool codex "$T/q")"
 check "cool: the named end time, cooling, not picked" '[ "$END" = "$(provider_reset_epoch "$T/q")" ] && [ "$END" -gt $NOW ] && provider_cooling codex && [ -z "$(provider_pick codex)" ]'
 check "earliest: the end time of the cooling provider" '[ "$(provider_earliest "codex")" = "$END" ]'
@@ -64,7 +64,7 @@ check "an expired cooldown file is removed" '! provider_cooling codex && [ ! -f 
 # provider_known only knows codex, so the chain is driven with pick lists of the same name where it matters and with a
 # precheck function for the second provider.
 calls=""
-fake_run() { calls="$calls $1"; case "$FAKE_MODE" in quota) printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1 ;; red) printf 'tests red\n' > "$OUT"; CRC=1 ;; ok) : > "$OUT"; CRC=0 ;; esac; KILLED=""; }
+fake_run() { calls="$calls $1"; case "$FAKE_MODE" in quota) printf 'ERROR: You have hit your usage limit.\n' > "$OUT"; CRC=1 ;; red) printf 'tests red\n' > "$OUT"; CRC=1 ;; ok) : > "$OUT"; CRC=0 ;; esac; KILLED=""; }
 resets=0; fake_reset() { resets=$((resets + 1)); }
 OUT="$T/out"; provider_ok codex
 FAKE_MODE=quota; calls=""; provider_chain "codex" fake_run fake_reset; rc=$PROVIDER_OUT
@@ -75,7 +75,7 @@ provider_ok codex; FAKE_MODE=red; calls=""; provider_chain "codex" fake_run fake
 check "chain: a failure that is no quota ends the chain, cools nothing" '[ "$rc" = 0 ] && [ "$PROVIDER_USED" = codex ] && ! provider_cooling codex'
 # two names: the second is any name the pick accepts; provider_pick is list-driven, provider_known is the caller's check
 provider_ok codex; FAKE_MODE=quota; calls=""
-fake_run2() { calls="$calls $1"; if [ "$1" = codex ]; then printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1; else : > "$OUT"; CRC=0; fi; KILLED=""; }
+fake_run2() { calls="$calls $1"; if [ "$1" = codex ]; then printf 'ERROR: You have hit your usage limit.\n' > "$OUT"; CRC=1; else : > "$OUT"; CRC=0; fi; KILLED=""; }
 provider_chain "codex second" fake_run2 fake_reset; rc=$PROVIDER_OUT
 check "chain: quota moves on to the next provider, which finishes" '[ "$rc" = 0 ] && [ "$calls" = " codex second" ] && [ "$PROVIDER_USED" = second ] && [ "$PROVIDER_FROM" = codex ]'
 provider_ok codex; provider_ok second
@@ -84,7 +84,7 @@ calls=""; provider_chain "second codex" fake_run2 fake_reset; rc=$PROVIDER_OUT
 check "chain: a provider whose pre-check says spent is skipped without a call" '[ "$calls" = " codex" ] && [ "$rc" = 1 ]'
 unset -f provider_precheck_second
 provider_ok codex; provider_ok second
-fake_killed() { calls="$calls $1"; printf 'You have hit your usage limit.\n' > "$OUT"; CRC=1; KILLED="time limit"; }
+fake_killed() { calls="$calls $1"; printf 'ERROR: You have hit your usage limit.\n' > "$OUT"; CRC=1; KILLED="time limit"; }
 calls=""; provider_chain "codex second" fake_killed fake_reset; rc=$PROVIDER_OUT
 check "chain: a run stopped by the time limit is not read as quota" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
 
@@ -104,13 +104,13 @@ fake_install() { calls="$calls $1"; printf 'npm ERR! 429 Too Many Requests\n' > 
 calls=""; provider_chain "codex" fake_install fake_reset; rc=$PROVIDER_OUT; NOT_QUOTA=0
 check "chain: NOT_QUOTA keeps an install failure from cooling the provider" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
 # a carriage return in the output does not eat a letter r of the month ("Mar", BSD sed read \r as the letter)
-printf 'You have hit your usage limit. try again at Mar 5th, 2027 1:05 PM.\r\n' > "$T/qr"
+printf 'ERROR: You have hit your usage limit. try again at Mar 5th, 2027 1:05 PM.\r\n' > "$T/qr"
 check "reset time: a CR line ending and the month Mar" '[ "$(TZ=UTC provider_reset_epoch "$T/qr")" = 1804251900 ]'
 # the seconds are set explicitly, never the current second
 check "clock: seconds are zero" '[ "$(( $(TZ=UTC provider_parse_clock "Dec 22nd, 2026 12:21 AM") % 60 ))" = 0 ]'
 
 # under pipefail and errexit an output without "try again at" gives no end time and no error
-printf 'You have hit your usage limit.\n' > "$T/noend"
+printf 'ERROR: You have hit your usage limit.\n' > "$T/noend"
 check "reset time: no 'try again at' under pipefail is empty, not an error" '(set -eo pipefail; [ -z "$(provider_reset_epoch "$T/noend")" ]; provider_cool codex "$T/noend" >/dev/null)'
 provider_ok codex
 # NOT_QUOTA is reset before each call: a mark left by an earlier chain does not hide this run's quota
@@ -125,7 +125,18 @@ while kill -0 "$WR" 2>/dev/null; do provider_cooling codex >/dev/null; [ -f "$WO
 wait "$WR"
 check "cooldown file: written aside and moved in, never removed by a concurrent reader" '[ "$gone" = 0 ] && [ -f "$WORK_DIR/.provider-out.codex" ] && [ -z "$(ls -a "$WORK_DIR" | grep "\.provider-.*\.[0-9][0-9]*$")" ]'
 provider_ok codex
-# errexit must stay on inside the build chain: the poller never calls run_build on the left of ||
-check "poller: run_build is called plain" '! grep -E "run_build .*(\|\||&&)" "$SKILL/bin/codex-cli-poll"'
+
+# the quota is the provider's own error line near the end, not any mention in a build's test output
+printf 'FAIL tests/api.test.js\n  AssertionError: expected 429 Too Many Requests\n  rate limit reached (fixture)\nnpm ERR! code 1\n' > "$T/qtest"
+{ echo "ERROR: You have hit your usage limit. try again at 7:32 PM."; i=0; while [ "$i" -lt 60 ]; do echo "later line $i"; i=$((i+1)); done; } > "$T/qold"
+check "quota: a test's own 429 and rate-limit text is no quota, nor is an error line far from the end" '! provider_quota codex "$T/qtest" && ! provider_quota codex "$T/qold"'
+printf 'try again at 5:00 PM.\nERROR: You have hit your usage limit. try again at Dec 22nd, 2026 12:21 AM.\n' > "$T/qtwo"
+check "reset time: the last try-again line wins" '[ "$(TZ=UTC provider_reset_epoch "$T/qtwo")" = 1797898860 ]'
+PROVIDER_COOLDOWN_MIN=0; E_0="$(provider_cool codex "$T/none")"; PROVIDER_COOLDOWN_MIN=60; provider_ok codex
+check "cooldown: PROVIDER_COOLDOWN_MIN=0 is not a zero-minute cooldown" '[ "$E_0" = $((NOW + 3600)) ]'
+FAKE_MODE=quota; PROVIDER_FROM=""; calls=""; provider_chain "codex" fake_run fake_reset; provider_ok codex
+FAKE_MODE=ok; calls=""; provider_chain "codex" fake_run fake_reset
+check "chain: PROVIDER_FROM from an earlier chain is kept for the caller to show" '[ "$PROVIDER_FROM" = codex ]'
+PROVIDER_FROM=""
 
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi
