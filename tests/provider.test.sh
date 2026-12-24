@@ -98,4 +98,15 @@ provider_ok codex $((NOW + 200))
 check "ok: a hit before the run began is cleared" '[ ! -f "$WORK_DIR/.provider-hist.codex" ]'
 PROVIDER_NOW=$NOW
 
+# a failure the caller knows is not the quota (the container's install) is not read as one
+provider_ok codex
+fake_install() { calls="$calls $1"; printf 'npm ERR! 429 Too Many Requests\n' > "$OUT"; CRC=97; KILLED=""; NOT_QUOTA=1; }
+calls=""; provider_chain "codex" fake_install fake_reset; rc=$?; NOT_QUOTA=0
+check "chain: NOT_QUOTA keeps an install failure from cooling the provider" '[ "$rc" = 0 ] && [ "$calls" = " codex" ] && ! provider_cooling codex'
+# a carriage return in the output does not eat a letter r of the month ("Mar", BSD sed read \r as the letter)
+printf 'You have hit your usage limit. try again at Mar 5th, 2027 1:05 PM.\r\n' > "$T/qr"
+check "reset time: a CR line ending and the month Mar" '[ "$(TZ=UTC provider_reset_epoch "$T/qr")" = 1804251900 ]'
+# the seconds are set explicitly, never the current second
+check "clock: seconds are zero" '[ "$(( $(TZ=UTC provider_parse_clock "Dec 22nd, 2026 12:21 AM") % 60 ))" = 0 ]'
+
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

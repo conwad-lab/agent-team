@@ -469,13 +469,18 @@ check "hanging Proof: bounced at the time limit, quickly, branch kept on GitHub"
 reset quota; PROVIDER_NOW=1797800000 tick
 check "quota: rc 0, no outcome, claim withdrawn" '[ "$(cat $T/rc)" = 0 ] && ! bodies | grep -q "^codex-cli: \(done\|bounced\|blocked\)" && ! bodies | grep -q "^codex-cli: started"'
 check "quota: one waiting comment with the end time" '[ "$(bodies | grep -c "^codex-cli: waiting, all providers out until 2026-12-2")" = 1 ]'
-check "quota: cooldown file, no worktree, no cli branch, nothing pushed" '[ -f $T/work/.provider-out.codex ] && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && [ -z "$(git -C $T/work/.repo-o-r branch --list "cli/*" 2>/dev/null)" ] && ! remote_has feat/001-x'
+check "quota: cooldown file, no worktree, no cli branch, nothing pushed" '[ -f $T/work/.provider-out.codex ] && [ -z "$(ls -A $T/work/wt 2>/dev/null)" ] && [ -d $T/work/repos/o_r ] && [ -z "$(git -C $T/work/repos/o_r branch --list "cli/*" 2>/dev/null)" ] && ! remote_has feat/001-x'
 # the next tick while it cools: Codex is not called, nothing is posted
 n_before="$(grep -c codex $ST/order)"; len_before="$(jq length $ST/comments_5.json)"; echo ok > $ST/mode; PROVIDER_NOW=1797800100 tick
 check "cooling: no second call, no comment" '[ "$(grep -c codex $ST/order)" = "$n_before" ] && [ "$(jq length $ST/comments_5.json)" = "$len_before" ] && grep -q "is out until" $T/err'
 # the same end time again: no second waiting comment
 rm -f $T/work/.provider-out.codex; echo quota > $ST/mode; PROVIDER_NOW=1797800200 tick
 check "quota again with the same end time: no repeated waiting comment" '[ "$(bodies | grep -c "^codex-cli: waiting")" = 1 ] && [ "$(cat $T/work/.provider-hist.codex | cut -d" " -f1)" = 2 ]'
+# a waiting comment by someone outside ALLOW does not stand for ours
+jq '[.[] | select(.body | startswith("codex-cli: waiting")) | .user.login = "mallory"]' "$ST/comments_5.json" > "$T/w.json"
+jq --slurpfile w "$T/w.json" '[.[] | select((.body | startswith("codex-cli: waiting") | not) and (.body | startswith("codex-cli: started") | not))] + $w[0]' "$ST/comments_5.json" > "$T/c2.json" && mv "$T/c2.json" "$ST/comments_5.json"
+rm -f $T/work/.provider-out.codex; echo quota > $ST/mode; PROVIDER_NOW=1797800300 tick
+check "a stranger's waiting comment does not suppress ours" '[ "$(jq "[.[] | select(.body | startswith(\"codex-cli: waiting\"))] | length" $ST/comments_5.json)" = 2 ] && [ "$(jq -r ".[-1].user.login" $ST/comments_5.json)" = conwad-lab ]'
 # a time of day alone ("try again at 7:32 PM") is read too
 reset quotatime; tick
 check "quota with a time of day only: waiting, cooling" '[ -f $T/work/.provider-out.codex ] && bodies | grep -q "^codex-cli: waiting, all providers out until 20" && ! bodies | grep -q "^codex-cli: bounced"'
@@ -487,6 +492,8 @@ reset crash; tick
 check "a crash without quota text: bounced, no cooldown" 'last_comment | head -1 | grep -qx "codex-cli: bounced" && [ ! -f $T/work/.provider-out.codex ]'
 reset okquota; tick
 check "quota text in a run that finished: done" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ ! -f $T/work/.provider-out.codex ]'
+reset ok; BUILD_PROVIDERS=" " tick
+check "an empty provider list: exit 2, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "BUILD_PROVIDERS is empty" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
 # an unknown provider in the list stops the poller with its name
 reset ok; BUILD_PROVIDERS="codex nonesuch" tick
 check "unknown provider: exit 2 naming it, nothing posted" '[ "$(cat $T/rc)" = 2 ] && grep -q "nonesuch" $T/err && [ "$(jq length $ST/comments_5.json)" = 2 ]'
