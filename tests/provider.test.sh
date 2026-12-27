@@ -220,13 +220,14 @@ done
 mkdir -p "$T/a:b" "$T/a,b"
 check "own dir: a path with ':' or ',' is refused (docker reads them in a mount)" '! own "$T/a:b" >/dev/null && ! own "$T/a,b" >/dev/null'
 check "own dir, new: a directory not there yet is resolved from its nearest parent" '[ "$(own "$OH/.config/new/agy" new)" = "$OHP/.config/new/agy" ] && [ "$(own "$T/l-good/sub" new)" = "$OHP/.config/agent-team/agy-home/sub" ] && [ ! -e "$OH/.config/new" ]'
-for bad in "$OH/Library/new" "$T/l-lib/new/agy" "$OH/x/../.gemini/new" "$OH/.codex/new" "$OH/library/new" "$OH/.GEMINI" "$OH/.config/new/../../Library" "$OH/.config/new/./agy" "$T/l-gone/agy"; do
+for bad in "$OH/Library/new" "$T/l-lib/new/agy" "$OH/x/../.gemini/new" "$OH/.codex/new" "$OH/library/new" "$OH/.GEMINI" "$OH/.config//GH" "$OH/.config/new/../../Library" "$OH/.config/new/./agy" "$T/l-gone/agy"; do
   check "own dir, new: '${bad#$T/}' is refused" '! own "$bad" new > "$T/own.out" && [ ! -s "$T/own.out" ]'
 done
-mkdir -p "$OH/.ssh" "$OH/.claude/x"
-for bad in "$OH/.ssh" "$OH/.claude/x" "$OH/.config" "$OH/.config/agent-team" "$OH/x/../.config/agent-team/"; do
+mkdir -p "$OH/.ssh" "$OH/.claude/x" "$OH/.config/gh/x"; ln -s "$OH/.config/gh" "$T/l-gh"
+for bad in "$OH/.ssh" "$OH/.claude/x" "$OH/.config" "$OH/.config/agent-team" "$OH/x/../.config/agent-team/" "$OH/.config/gh" "$OH/.config/gh/x" "$T/l-gh"; do
   check "own dir: '${bad#$T/}' is refused" '! own "$bad" > "$T/own.out" && [ ! -s "$T/own.out" ]'
 done
+check "own dir, new: a directory under gh's sign-in is refused, one beside it that only starts with gh is not" '! own "$OH/.config/gh/agy" new >/dev/null && ! own "$T/l-gh/agy" new >/dev/null && [ "$(own "$OH/.config/gh-agy" new)" = "$OHP/.config/gh-agy" ]'
 check "own dir: no error under errexit and pipefail for a good path, and a missing HOME refuses" '(set -euo pipefail; x="$(own "$T/elsewhere")"; [ -n "$x" ]) && ! HOME="$T/no-home" provider_own_dir "$T/elsewhere" >/dev/null'
 unset PROVIDER_NOW
 echo; if [ "$fail" = 0 ]; then echo "all $n passed"; else echo "FAILED"; exit 1; fi

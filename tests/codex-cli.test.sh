@@ -89,12 +89,12 @@ cat > "$T/bin/codex" <<'C'
 set -u
 last=""; prev=""
 for a in "$@"; do [ "$prev" = -o ] && last="$a"; prev="$a"; done
+mode="$(cat "$ST/mode")"   # read before codex_args appears: a test that waits for that file may then change the mode for the next run
 echo "$*" > "$ST/codex_args"
 echo codex >> "$ST/order"
 env > "$ST/codex_env"
 cat > "$ST/prompt"
 sess="$HOME/.codex/sessions/s-$$.jsonl"
-mode="$(cat "$ST/mode")"
 printf '{"start":1,"cwd":"%s"}\n' "$PWD" > "$sess"
 case "$mode" in
   ok)       echo hi > hello.txt; printf -- '- AC1: hello.txt written\n\nHinder: inga\n' > "$last" ;;
@@ -111,7 +111,9 @@ case "$mode" in
   redtoken) echo "t=$FAKE_TOKEN" > other.txt; printf 'Hinder: inga\n' > "$last" ;;
   red)      echo bye > other.txt; printf 'Hinder: inga\n' > "$last" ;;
   stall)    sleep 30 ;;
-  slow)     n=0; while [ ! -f "$ST/release" ] && [ "$n" -lt 40 ]; do echo x >> "$sess"; sleep 1; n=$((n+1)); done
+  quietend) sleep 3; echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
+  # five lines a second: the poller counts whole seconds, so at STALL_SEC=2 a silence of just over one second can be a stall
+  slow)     n=0; while [ ! -f "$ST/release" ] && [ "$n" -lt 200 ]; do echo x >> "$sess"; sleep 0.2; n=$((n+1)); done
             echo hi > hello.txt; printf 'Hinder: inga\n' > "$last" ;;
   crash)    echo hi > hello.txt; exit 7 ;;
   failexit) echo hi > hello.txt; printf 'Hinder: inga\n' > "$last"; exit 7 ;;
@@ -282,6 +284,10 @@ check "wall file listed in Files: done" 'last_comment | head -1 | grep -qx "code
 reset stall; tick
 check "stall: bounced as stalled" 'last_comment | grep -q "^Reason: stalled"'
 check "stall: nothing pushed" '! remote_has feat/001-x'
+# 9b quiet at one poll, finished before the next, which is past STALL_SEC: the run is done, not stalled
+reset quietend; sed -i.bak 's/^POLL_SEC=1$/POLL_SEC=2/' "$CONF"; tick
+check "a quiet run that ends between two polls is finished, not stalled" 'last_comment | head -1 | grep -qx "codex-cli: done"'
+sed -i.bak 's/^POLL_SEC=2$/POLL_SEC=1/' "$CONF"
 
 # 10 a started run with no outcome (host slept) → bounced on the next tick
 reset ok; mkdir -p "$T/work/repos" "$T/work/wt"; echo "o/r 5 old-run" > "$T/work/current.1"
@@ -993,6 +999,7 @@ case "$(cat "$ST/agymode" 2>/dev/null || echo ok)" in
   leakfile) cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
   leakjson) echo "x rt-0123456789abcdefXYZ y" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
   leakquoted) echo '{"refresh_token":"1//0abcdefghijklmnopqrstuvwxyz"}' > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
+  leakline) printf 'x\n1//0abcdefghijklmnopqrstuvwxyz\n' > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
   leakshape) echo "t=1//0abcdefghijklmnopqrstuvwxyz" > hello.txt; echo '{"status":"SUCCESS","response":"Hinder: inga"}' ;;
 esac
 A
@@ -1106,7 +1113,7 @@ AGYL="$T/agy-leak"; mkdir -p "$AGYL/antigravity-cli"; echo 'bare-0123456789abcde
 echo '{"client":"x","token_uri":"https://oauth2.googleapis.com/token","refresh_token": "rt-0123456789abcdefXYZ","scope":"https://www.googleapis.com/auth/cloud-platform"}' > "$AGYL/creds.json"
 reset quota; echo leakmsg > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
 check "agy's sign-in in its last message: the PR text holds neither the values nor a Google token by shape" 'last_comment | head -1 | grep -qx "codex-cli: done" && [ "$(jq -r .body $ST/pr_new_77.json | grep -o "\[redacted\]" | count)" = 3 ] && ! jq -r .body $ST/pr_new_77.json | grep -q -e "rt-0123" -e "bare-0123" -e "ya29"'
-for m in leakfile leakjson leakshape leakquoted; do
+for m in leakfile leakjson leakshape leakquoted leakline; do
   reset quota; echo $m > "$ST/agymode"; BUILD_PROVIDERS="codex agy" AGY_HOME="$AGYL" PROVIDER_NOW=$NOW0 tick
   check "agy's sign-in in a built file ($m): bounced by the guard, no push" 'last_comment | grep -q "^Reason: guard: the diff contains agy.s Google sign-in" && ! remote_has feat/001-x && ! grep -rq -e "rt-0123" -e "bare-0123" $ST/comments_5.json'
 done

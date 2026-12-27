@@ -233,9 +233,10 @@ agy_secrets() {
 }
 # Google's access and refresh tokens by shape. A refresh token starts `1//`; the same three characters stand inside
 # base64 all the time (an integrity line in package-lock.json), so it counts only where the character before it is not
-# one of base64's or a word's
+# one of base64's or a word's. The push guard reads a diff, where a line that starts with the token has the diff's own
+# `+` or `-` before it, so that one character at the start of a line counts as no character
 AGY_SHAPE_ACCESS='ya29\.[A-Za-z0-9._-]{20,}'
-AGY_SHAPE_REFRESH='(^|[^A-Za-z0-9+/_-])1//[A-Za-z0-9_-]{20,}'
+AGY_SHAPE_REFRESH='(^[+-]?|[^A-Za-z0-9+/_-])1//[A-Za-z0-9_-]{20,}'
 box_agy_args() { # box_agy_args [INSTALL_CMD] [NAME]: agy's run on $RUN_DIR/tree; the prompt comes on stdin
   local w
   box_args "${2:-$BOX_NAME}" "$RUN_DIR/tree"
@@ -939,7 +940,8 @@ run_codex_once() { # PROMPT NAME
     if [ "$size" != "$last_size" ]; then last_size="$size"; last_change=$now; fi
     if [ $(( now - START )) -ge "$RUN_LIMIT_SEC" ]; then KILLED="time limit ($(dur "$RUN_LIMIT_SEC"))"
     # agy prints its one JSON result at the end, so a quiet output is no stall: its own --print-timeout and the time limit stop it
-    elif [ "$RUN_WITH" != agy ] && [ $(( now - last_change )) -ge "$STALL_SEC" ]; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
+    # a run that ended by itself during the sleep above is finished, not stalled: only one still alive is stopped
+    elif [ "$RUN_WITH" != agy ] && [ $(( now - last_change )) -ge "$STALL_SEC" ] && kill -0 "$CPID" 2>/dev/null; then KILLED="stalled (no session output for $(dur "$STALL_SEC"))"; fi
     if [ -n "$KILLED" ]; then
       [ "$BOX" = 0 ] || dockerx rm -f "$2" >/dev/null 2>&1 || true
       kill -TERM -- "-$CPID" 2>/dev/null || true
