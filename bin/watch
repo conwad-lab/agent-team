@@ -95,6 +95,7 @@ done
 command -v jq >/dev/null || { echo "watch: jq missing" >&2; exit 2; }
 DELIVERY_DAYS="${WATCH_DELIVERY_DAYS:-28}"
 [[ "$DELIVERY_DAYS" =~ ^[0-9]+$ ]] || { echo "watch: WATCH_DELIVERY_DAYS takes whole days, using 28" >&2; DELIVERY_DAYS=28; }
+DELIVERY_DAYS=$(( 10#$DELIVERY_DAYS ))   # 030 is thirty days, not octal 24; 08 is eight, not an error
 
 if [ -n "$NOW_ISO" ]; then NOW="$(jq -rn --arg t "$NOW_ISO" '$t|fromdateiso8601')" || exit 2
 else NOW="$(date -u +%s)"; fi

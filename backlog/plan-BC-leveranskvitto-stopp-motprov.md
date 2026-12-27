@@ -36,7 +36,7 @@ model: strongest — Conny's order names Fable for this story
 4. Tests, then the whole suite.
 
 ## Tests
-- `bash tests/watch.test.sh` (183 checks, 150 on main) and `bash tests/reading.test.sh`.
+- `bash tests/watch.test.sh` (185 checks, 150 on main) and `bash tests/reading.test.sh`.
 - Counter-test: the same test file against main's `bin/watch`: 26 of the 33 new checks red; against the round 2 code: 11 red (the Signal phrase said twice, `asked:` not tested). On the round 2 code, 25 faults planted by the Builder: 24 turn a check red; the one that does not (a Signal line with no date) is stopped a line later, where the date is read.
 
 ## Risks / watch out for

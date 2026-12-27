@@ -306,6 +306,10 @@ check "delivery: WATCH_DELIVERY_DAYS widens it" 'drow 009-old | grep -q "| — |
 check "delivery: a story is read once per run" '[ "$(grep -c "backlog/008-parts.md" "$FIX/calls")" -le 2 ]'
 : > "$FIX/calls"; WATCH_DELIVERY_DAYS=4w PATH="$T/bin:$PATH" bash "$SKILL/bin/watch" --now "$NOW_ISO" --board "$T/board.md" --estimates "$T/est.md" o/e > "$T/out" 2> "$T/err"
 check "delivery: a WATCH_DELIVERY_DAYS that is no number is said, 28 is used and the board is written" 'grep -q "WATCH_DELIVERY_DAYS takes whole days, using 28" "$T/err" && ! drow 009-old && drow 001-held >/dev/null && grep -q "^# Board" "$T/board.md"'
+: > "$FIX/calls"; WATCH_DELIVERY_DAYS=047 PATH="$T/bin:$PATH" bash "$SKILL/bin/watch" --now "$NOW_ISO" --estimates "$T/est.md" o/e > "$T/out" 2> "$T/err"
+check "delivery: a zero-padded WATCH_DELIVERY_DAYS is read as decimal (047 is 47 days, not octal 39)" 'drow 009-old >/dev/null && grep -q "^Stories merged in the last 47 days\\." "$T/est.md"'
+rm -f "$T/est.md"; : > "$FIX/calls"; WATCH_DELIVERY_DAYS=08 PATH="$T/bin:$PATH" bash "$SKILL/bin/watch" --now "$NOW_ISO" --board "$T/board.md" --estimates "$T/est.md" o/e > "$T/out" 2> "$T/err"
+check "delivery: WATCH_DELIVERY_DAYS=08 is eight days and stops nothing" '! grep -q "too great" "$T/err" && grep -q "^Stories merged in the last 8 days\\." "$T/est.md" && grep -q "^# Board" "$T/board.md" && ! drow 001-held'
 
 # ---- the board counts what has been idle for more than a week with no decision (story BC)
 put repos/o/i <<< '{"default_branch":"main"}'
