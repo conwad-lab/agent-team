@@ -132,7 +132,8 @@ eligible() {
     LATER="$LATER $c"
     files="$(gh api --paginate "repos/$REPO/commits/$c" --jq '(.files // [])[] | .filename, (.previous_filename // empty)')" || { skip "the files of ${c:0:7} could not be read"; return 1; }
     [ "$(grep -c . <<<"$files")" -lt 3000 ] || { skip "commit ${c:0:7} lists 3000 files"; return 1; }
-    if grep . <<<"$files" | grep -qv '^\.team/reviews/'; then CODE="$c"; break; fi
+    # awk reads the whole list: a grep -q that stops early kills its writer, and pipefail then turns the match into a miss
+    if awk 'NF && !/^\.team\/reviews\// {f=1} END {exit !f}' <<<"$files"; then CODE="$c"; break; fi
   done
   [ -n "$CODE" ] || { skip "no commit outside .team/reviews/"; return 1; }
   # Codex's own evidence for that commit, what the merge workflow counts: a receipt, a review on it, the status summary

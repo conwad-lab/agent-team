@@ -151,7 +151,7 @@ gemini_receipt() { # gemini_receipt PR SINCE DEFAULT_BRANCH: 0 when a Gemini rec
   for c in $(awk '{a[NR]=$0} END {for (i=NR; i>0; i--) print a[i]}' <<< "$shas"); do
     later="$later $c"
     names="$(api "repos/$R/commits/$c" | jq -r '(.files // [])[] | .filename, (.previous_filename // empty)')" || return 1
-    if grep . <<< "$names" | grep -qv '^\.team/reviews/'; then code="$c"; break; fi
+    if awk 'NF && !/^\.team\/reviews\// {f=1} END {exit !f}' <<< "$names"; then code="$c"; break; fi
     [ "$(grep -c . <<< "$names")" -lt 300 ] || return 1   # more files than one page shows: unknown
   done
   [ -n "$code" ] || return 1

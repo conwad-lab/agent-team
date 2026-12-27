@@ -314,14 +314,18 @@ CLEAN=$'No findings.\nVERDICT: CLEAN'
 gpr 1 $GC "$CLEAN"; gpr 2 $GH1 "$CLEAN"; gpr 3 $GC $'M1: x\nVERDICT: FINDINGS'
 gpr 4 $GO "$CLEAN"; gpr 5 $GC "$CLEAN" $((9*H)); gpr 6 $GC "$CLEAN" $H stranger; gpr 7 $GC "$CLEAN" $H "$G" "$(gsha other)"
 gpr 8 $GC "$CLEAN" $H "$G" "" '.display_title="agent-team-model-review PR 9 x y"'; gpr 9 $GC "$CLEAN" $H "$G" "" '.actor.login="github-actions[bot]"'
+gpr 11 $GC "$CLEAN"; GB=5555555555555555555555555555555555555555   # its last commit is code, with a file list longer than a pipe holds
+jq -n --arg o $GC --arg b $GB '[{sha:$o},{sha:$b}]' | put "repos/o/g/pulls/11/commits?per_page=100"
+jq -n '("x" * 400) as $l | {files:[range(290) | {filename:"src/\($l)/\(.)"}]}' | put "repos/o/g/commits/$GB"
 gpr 10 $GC "$CLEAN"; : > "$FIX/$(printf '%s' repos/o/g/actions/runs/910 | tr -c 'A-Za-z0-9' '_').404"
-for i in 1 2 3 4 5 6 7 8 9 10; do jq -n --argjson n $i --arg t "$(t $((30*H)))" '{number:$n,title:"00\($n): g",state:"open",draft:true,merged_at:null,updated_at:$t,head:{ref:"feat/g\($n)",sha:"g"},html_url:"https://github.com/o/g/pull/\($n)"}'; done | jq -s . | put "repos/o/g/pulls?state=all&per_page=100"
-for i in 1 2 3 4 5 6 7 8 9 10; do jq -n --argjson n $i --arg t "$(t $((6*H)))" '{number:$n,state:"open",pull_request:{},user:{login:"o"},created_at:$t,body:"",html_url:"https://github.com/o/g/pull/\($n)"}'; done | jq -s . | put "repos/o/g/issues?state=all&per_page=100&since=$(t $((7*D)))"
+for i in 1 2 3 4 5 6 7 8 9 10 11; do jq -n --argjson n $i --arg t "$(t $((30*H)))" '{number:$n,title:"00\($n): g",state:"open",draft:true,merged_at:null,updated_at:$t,head:{ref:"feat/g\($n)",sha:"g"},html_url:"https://github.com/o/g/pull/\($n)"}'; done | jq -s . | put "repos/o/g/pulls?state=all&per_page=100"
+for i in 1 2 3 4 5 6 7 8 9 10 11; do jq -n --argjson n $i --arg t "$(t $((6*H)))" '{number:$n,state:"open",pull_request:{},user:{login:"o"},created_at:$t,body:"",html_url:"https://github.com/o/g/pull/\($n)"}'; done | jq -s . | put "repos/o/g/issues?state=all&per_page=100&since=$(t $((7*D)))"
 run o/g
 check "gemini receipt: for the code commit, or the review-only head above it, no codex-quota" '! has "codex-quota	#1:" && ! has "codex-quota	#2:"'
 check "gemini receipt: one with findings is a finished review too" '! has "codex-quota	#3:"'
 check "gemini receipt: the PR is watched for idleness again" 'has "pr-idle	#1 " && ! has "pr-idle	#4 "'
 check "gemini receipt: for an older commit, the stall stays" 'has "codex-quota	#4:"'
+check "gemini receipt: for the commit below a code commit with a long file list, the stall stays" 'has "codex-quota	#11:"'
 check "gemini receipt: from before the quota reply, the stall stays" 'has "codex-quota	#5:"'
 check "gemini receipt: by another login, the stall stays" 'has "codex-quota	#6:"'
 check "gemini receipt: a digest that is not its text's, the stall stays" 'has "codex-quota	#7:"'

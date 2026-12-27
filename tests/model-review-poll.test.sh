@@ -141,6 +141,11 @@ setup; { c "$BOT" 7100 "$QUOTA"; c 'github-actions[bot]' 5000 "$(rec $H)"; } | c
 setup; { c "$BOT" 7100 "$QUOTA"; c 'github-actions[bot]' 5000 "$(rec $O)"; } | comments; run; check "a receipt for an older commit does not count" dispatched
 setup; { c "$BOT" 7100 "$QUOTA"; c conwad-lab 5000 "$(rec $C)"; } | comments; run; check "a receipt by another login does not count" dispatched
 
+# a long file list must not turn a code commit into a review-only one (SIGPIPE under pipefail, Codex on #99)
+setup; { c "$BOT" 7100 "$(summary $H completed)"; c "$BOT" 7000 "$QUOTA"; } | comments
+jq -n '{files:[range(4000) | {filename:"src/a/rather/long/directory/name/to/fill/the/pipe/buffer/file-\(.).txt"}] | .[0:2900]}' | put "repos/o/r/commits/$H"
+no "a code commit with 2900 files is the code commit" "Codex has reviewed 1111111 (summary)"
+
 # ---- tries
 setup; echo 'echo "How can I help?"' > "$T/bin/agy.do"; run
 check "a run that posted nothing is counted, and nothing is said yet" '[ "$(tries)" = 1 ] && ! dispatched && ! posted && grep -q "try 1 failed: the answer does not end" $T/work/reviews.log'
@@ -159,6 +164,8 @@ check "M1: a push between the checks and model-review: stopped before the review
 setup; mkdir -p "$T/work/.review"; echo 1 > "$T/work/.review/o-r-7-$C"; prjson 7 ".head.sha=\"$N\"" > "$(f_of "$P").next"; echo 2 > "$(f_of "$P").after"; run
 check "M1: an earlier try stays counted when the head moves" '[ "$(tries)" = 1 ]'
 setup; prjson 7 ".head.sha=\"$N\"" > "$(f_of "$P").next"; echo 3 > "$(f_of "$P").after"; run
+check "M1: a push while the material is gathered: Gemini never sees it, no try, no log line" '! reviewed && ! dispatched && [ "$(tries)" = none ] && [ ! -e $T/work/reviews.log ]'
+setup; prjson 7 ".head.sha=\"$N\"" > "$(f_of "$P").next"; echo 4 > "$(f_of "$P").after"; run
 check "M1: a push during the review: nothing posted, the try counts" 'reviewed && ! dispatched && [ "$(tries)" = 1 ]'
 
 # ---- Gemini's quota
