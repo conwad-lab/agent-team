@@ -35,6 +35,10 @@ The next time Codex's quota is spent, a PR in a listed repo gets a `gemini-revie
 - [ ] Off by default: without `REVIEW_REPOS` in the host's config a tick reads nothing from GitHub and exits 0.
 - [ ] A test per condition shows the PR is skipped when it fails, including a rename out of `supabase/migrations/` and an unreadable `AGENTS.md` or file list (skipped, never assumed clean).
 - [ ] One review per code commit: a new commit under `.team/reviews/**` starts none; a run that posted nothing is tried once more, then left with one log line and one PR comment `Gemini review failed twice, head <sha>`.
+- [ ] The checks, the try and the review are for one head: `bin/model-review --head <sha>` stops before the review when the PR's head is another, and that is not counted as a try.
+- [ ] A code commit Codex has finished reviewing gets no Gemini review, also when a later request got the usage-limit reply.
+- [ ] `bin/watch` drops the `codex-quota` stall when a verified Gemini receipt covers the last code commit, and keeps it for a stale or unverifiable one.
+- [ ] A Gemini finding the Judge rules `not valid` goes to a decision card ([H1], [J10] (b)); the merge workflow still refuses it without one.
 - [ ] A Gemini quota error starts the shared `agy` cooldown in `WORK_DIR`; no review starts while it lasts. The PR waits for Codex.
 - [ ] `bin/codex-cli-install --reviews` loads the job `se.agent-team.model-review` (every 10 minutes); `--uninstall` removes it. It never fills in `REVIEW_REPOS`.
 - [ ] `CLOUD.md`: a Gemini receipt satisfies [B7], [B9] and the quota line in § Human approval; findings in it are answered under [B8] and ruled under [J4]. Total words at most main's 3339.
@@ -55,8 +59,9 @@ The next time Codex's quota is spent, a PR in a listed repo gets a `gemini-revie
 ## Out of scope
 - Gemini on migrations or other files run against a live database ([D5]).
 - Gemini reviews in a container, a Claude receipt, Mistral, plan attacks by Gemini.
-- Any change to the merge workflow or to `bin/model-review`'s checks.
+- Any change to the merge workflow or to `bin/model-review`'s checks, beyond the expected head.
 
 ## Log
 - 2026-12-25: story and plan written by the thread "Gör agy till reservgranskare".
 - 2026-12-27: main taken in after #100 (v0.8.43); version v0.8.42 → v0.8.44, base and baseline moved to ed949a0. Nothing else changed.
+- 2026-12-27: plan attack by Codex, four findings (M1, M2, S1, S2), all changed in plan by the Coordinator; four acceptance criteria added.
