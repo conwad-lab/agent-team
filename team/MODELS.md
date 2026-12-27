@@ -15,7 +15,7 @@ One file per project, `MODELS.md` in the project folder (beside `BOARD.md`), whi
 - declined: gpt-6.2-sol — 2026-11-24 — Conny: Vänta
 ```
 
-- `role: id — since YYYY-MM-DD — source`. The id is exactly as the tool or the project lists it (spaces allowed, e.g. `Gemini 4 Argon`). `light`, `standard` and `strongest` are the Claude thread models ([T2]); `astra` and `sol` mirror the poller config's `MODELS` (`team/CODEX-CLI.md`), which the poller itself reads; `reserve` is the Gemini reviewer's model once story G runs.
+- `role: id — since YYYY-MM-DD — source`. The id is exactly as the tool or the project lists it (spaces allowed, e.g. `Gemini 4 Argon`). `light`, `standard` and `strongest` are the Claude thread models ([T2]); `astra` and `sol` mirror the poller config's `MODELS` (`team/CODEX-CLI.md`), which the poller itself reads; `reserve` is the Gemini reviewer's model (`bin/model-review`; the host's `GEMINI_MODEL` when set).
 - `declined: <id> — <date> — <who>` records a card answered no: that id never gets a card again, a later one does.
 - **Families**: astra, sol, luna, terra, argon, carbon, hydrogen, opus, sonnet, haiku, fable. An offered id is **newer** than one in use when it is the same line of models (the two ids match once their numbers are taken out, so `gpt-6.2-astra` is an Astra and `gpt-6.2-astra-mini` or `Gemini 4 Carbon` is not an Argon) and its version number is higher. Ids outside the families are never compared.
 

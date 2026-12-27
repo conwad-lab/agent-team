@@ -296,6 +296,42 @@ check "quota: wins over an unanswered re-request" 'has "codex-quota	#4:"'
 check "quota: a task stopped by the quota"        'has "codex-quota	#5:"'
 check "quota: no other codex kind on those"       '! has "codex-retry" && ! has "codex-silent" && ! has "codex-task"'
 
+# ---- a Gemini receipt that covers the code commit ends the quota stall (story BB); anything less leaves it
+G='github-actions[bot]'; GC=2222222222222222222222222222222222222222; GH1=1111111111111111111111111111111111111111; GO=3333333333333333333333333333333333333333
+put repos/o/g <<< '{"default_branch":"main"}'
+gsha() { printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1; }
+gpr() { # gpr NUM SHA TEXT [AGO] [LOGIN] [DIGEST] [RUN-JQ-EDIT]: PR NUM has the quota reply 5 h ago and a receipt
+  local d; d="${6:-$(gsha "$3")}"
+  jq -n --arg q "$QUOTA" --arg bot "$BOT" --arg g "${5:-$G}" --arg s "$2" --arg d "$d" --arg x "$3" --arg r "9$1" --arg t0 "$(t $((5*H+60)))" --arg t1 "$(t $((5*H)))" --arg t2 "$(t "${4:-$H}")" \
+    '[{id:1,user:{login:"o"},created_at:$t0,body:"@codex review"},{id:2,user:{login:$bot},created_at:$t1,body:$q},
+      {id:3,user:{login:$g},created_at:$t2,body:"<!-- gemini-review-receipt:v1 -->\n**Reviewer:** x\n**Reviewed commit:** `\($s)`\n**Run:** \($r)\n**Digest:** \($d)\n\n\($x)\n"}]' | put "repos/o/g/issues/$1/comments?per_page=100"
+  jq -n --arg t "agent-team-model-review PR $1 $2 $d" '{event:"workflow_dispatch",head_branch:"main",path:".github/workflows/agent-team-model-review.yml",status:"completed",conclusion:"success",display_title:$t,actor:{login:"o"},triggering_actor:{login:"o"}}' | jq "${7:-.}" | put "repos/o/g/actions/runs/9$1"
+  jq -n --arg o $GO --arg c $GC --arg h $GH1 '[{sha:$o},{sha:$c},{sha:$h}]' | put "repos/o/g/pulls/$1/commits?per_page=100"
+}
+put "repos/o/g/commits/$GH1" <<< '{"files":[{"filename":".team/reviews/x.md"}]}'
+put "repos/o/g/commits/$GC" <<< '{"files":[{"filename":"src/a"}]}'
+CLEAN=$'No findings.\nVERDICT: CLEAN'
+gpr 1 $GC "$CLEAN"; gpr 2 $GH1 "$CLEAN"; gpr 3 $GC $'M1: x\nVERDICT: FINDINGS'
+gpr 4 $GO "$CLEAN"; gpr 5 $GC "$CLEAN" $((9*H)); gpr 6 $GC "$CLEAN" $H stranger; gpr 7 $GC "$CLEAN" $H "$G" "$(gsha other)"
+gpr 8 $GC "$CLEAN" $H "$G" "" '.display_title="agent-team-model-review PR 9 x y"'; gpr 9 $GC "$CLEAN" $H "$G" "" '.actor.login="github-actions[bot]"'
+gpr 11 $GC "$CLEAN"; GB=5555555555555555555555555555555555555555   # its last commit is code, with a file list longer than a pipe holds
+jq -n --arg o $GC --arg b $GB '[{sha:$o},{sha:$b}]' | put "repos/o/g/pulls/11/commits?per_page=100"
+jq -n '("x" * 400) as $l | {files:[range(290) | {filename:"src/\($l)/\(.)"}]}' | put "repos/o/g/commits/$GB"
+gpr 10 $GC "$CLEAN"; : > "$FIX/$(printf '%s' repos/o/g/actions/runs/910 | tr -c 'A-Za-z0-9' '_').404"
+for i in 1 2 3 4 5 6 7 8 9 10 11; do jq -n --argjson n $i --arg t "$(t $((30*H)))" '{number:$n,title:"00\($n): g",state:"open",draft:true,merged_at:null,updated_at:$t,head:{ref:"feat/g\($n)",sha:"g"},html_url:"https://github.com/o/g/pull/\($n)"}'; done | jq -s . | put "repos/o/g/pulls?state=all&per_page=100"
+for i in 1 2 3 4 5 6 7 8 9 10 11; do jq -n --argjson n $i --arg t "$(t $((6*H)))" '{number:$n,state:"open",pull_request:{},user:{login:"o"},created_at:$t,body:"",html_url:"https://github.com/o/g/pull/\($n)"}'; done | jq -s . | put "repos/o/g/issues?state=all&per_page=100&since=$(t $((7*D)))"
+run o/g
+check "gemini receipt: for the code commit, or the review-only head above it, no codex-quota" '! has "codex-quota	#1:" && ! has "codex-quota	#2:"'
+check "gemini receipt: one with findings is a finished review too" '! has "codex-quota	#3:"'
+check "gemini receipt: the PR is watched for idleness again" 'has "pr-idle	#1 " && ! has "pr-idle	#4 "'
+check "gemini receipt: for an older commit, the stall stays" 'has "codex-quota	#4:"'
+check "gemini receipt: for the commit below a code commit with a long file list, the stall stays" 'has "codex-quota	#11:"'
+check "gemini receipt: from before the quota reply, the stall stays" 'has "codex-quota	#5:"'
+check "gemini receipt: by another login, the stall stays" 'has "codex-quota	#6:"'
+check "gemini receipt: a digest that is not its text's, the stall stays" 'has "codex-quota	#7:"'
+check "gemini receipt: a run for another PR or by a bot, the stall stays" 'has "codex-quota	#8:" && has "codex-quota	#9:"'
+check "gemini receipt: a run that is gone, the stall stays and the repo is not blind" 'has "codex-quota	#10:" && ! has "blind"'
+
 # ---- more than 100 PRs (v0.8.4): pages are asked for by &page=N, never by following Link headers
 put repos/o/p <<< '{"default_branch":"main"}'
 { printf '['; for i in $(seq 101 200); do printf '{"number":%s,"title":"old","state":"closed","draft":false,"merged_at":null,"updated_at":"%s","head":{"ref":"x","sha":"s"},"html_url":"u"}' "$i" "$(t $((20*D)))"; [ "$i" -lt 200 ] && printf ','; done; printf ']'; } \

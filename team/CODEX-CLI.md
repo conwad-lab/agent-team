@@ -51,6 +51,17 @@ Gemini through the Antigravity CLI (`agy`), for the hours Codex's quota is spent
 
 Not shown before the trial has run on the host, said plainly: that agy can sign in and stay signed in inside a Linux container without a keyring (its file storage is reported to work, and is the reason for `TZ=UTC`); that a copied sign-in can refresh itself for days without writing back to `AGY_HOME`; the exact wording of `agy usage` and of the flags in `AGY_FLAGS` on the installed version; a real quota stop. If the copy cannot refresh, runs end `agy exited` on sign-in and the fix is `bin/codex-cli-install --agy` again. As for Codex in a container: text agy reads can talk it into sending out what is inside, here the repo's files and the copy of the Google sign-in.
 
+### Reserve reviews
+
+Gemini reviews a PR that waits only on Codex's spent quota ([J12], [V7]; what counts and what is skipped: `SETUP.md` § Model review). `bin/model-review-poll` runs as `se.agent-team.model-review` every 10 minutes, apart from the build poller, whose tick lasts as long as a build. One tick reviews at most one PR, the oldest wait first, under its own lock (`WORK_DIR/.lock.review`). Unlike a build ([V5]) the review runs agy on the host with the host's login, in plan mode with `--sandbox`, in an empty directory with one text file.
+
+- **Off** until `REVIEW_REPOS` in the host's `codex-cli.env` lists a repo; the installer never writes that line. `ENABLED=0` stops it too.
+- **Quota.** agy's quota error starts the same `agy` cooldown as a build's, and is no try; no review starts while it lasts.
+- **Traces.** `WORK_DIR/reviews.log`, one line per run; `~/Library/Logs/agent-team/model-review.*.log`; tries in `WORK_DIR/.review/`. `bin/model-review-poll --dry-run` names the PR it would take, or why each is skipped.
+- **Turn on** (once, at the host): read Google's terms (§ Install step 5) and decide; give the token **Actions** read and write; `git pull` in the poller's clone; `bin/model-review --dry-run <owner/repo> <open PR>` must end with a verdict; `bin/codex-cli-install --reviews`; then, per repo with `agent-team-model-review.yml` on its default branch, set the repo variable `GEMINI_REVIEWER` to `github-actions[bot]` and add it to `REVIEW_REPOS`.
+
+Not shown before that trial: that agy, started by launchd with nobody signed in at the screen, can read its login, and how it words a spent quota on the host.
+
 ## Local loops
 
 The role loops on the Mac mini (`bin/local/role-loop.sh`, `bin/local/gate.sh`) source `bin/provider-local`, which sits on `bin/provider-lib` and shares the poller's cooldown files in `WORK_DIR`, so a quota the poller found is a quota for the loops and the other way round.
@@ -97,7 +108,7 @@ Likely causes: the Mac is asleep or off; the token was overwritten in the Keycha
 ## Install (Operatör, once per host, about 5 minutes)
 
 1. **Stop old local Codex loops** (the pre-cloud Coder loop posts as the human, signed "Coder (Codex)"). The installer lists any it finds and offers to stop them.
-2. **Create the token** (works from the phone): https://github.com/settings/personal-access-tokens/new. Resource owner: `conwad-lab`. Expiration: 90 days. Repository access: **Only select repositories**, the team repos and `agent-team` (the nightly model list is posted there, `team/MODELS.md`). Permissions: **Contents** read and write, **Issues** read and write, **Pull requests** read and write (Metadata read is added by itself). Nothing else.
+2. **Create the token** (works from the phone): https://github.com/settings/personal-access-tokens/new. Resource owner: `conwad-lab`. Expiration: 90 days. Repository access: **Only select repositories**, the team repos and `agent-team` (the nightly model list is posted there, `team/MODELS.md`). Permissions: **Contents** read and write, **Issues** read and write, **Pull requests** read and write (Metadata read is added by itself). Nothing else, except **Actions** read and write on a host that runs § Reserve reviews.
 3. **At the Mac, in Terminal**, check `codex login status` says ChatGPT (else `codex login`), then paste:
 
    ```

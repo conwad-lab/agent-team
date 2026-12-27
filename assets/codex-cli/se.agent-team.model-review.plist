@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template for bin/codex-cli-install, the reviews step (team/CODEX-CLI.md § Reserve reviews): the script, PATH and log placeholders are filled in at install. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>se.agent-team.model-review</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>__SCRIPT__</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>__PATH__</string></dict>
+  <key>StartInterval</key><integer>600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>__LOGS__/model-review.out.log</string>
+  <key>StandardErrorPath</key><string>__LOGS__/model-review.err.log</string>
+</dict>
+</plist>
