@@ -21,7 +21,8 @@
 #   codex-task    any other @codex request (build, fix, plan attack) unanswered for an hour
 #   codex-quota   Codex's latest reply on an open PR or issue says its usage limit is reached (since =
 #                 the first such reply in a row). Instead of the other codex kinds there: the routine
-#                 (and of pr-idle for that PR) the routine re-asks once per run, no card before 72 h, no second story for 24 h (CLOUD.md [F4], [R7])
+#                 (and of pr-idle for that PR) the routine re-asks once per run, no card before 72 h, no second story for 24 h (CLOUD.md [F4], [R7]).
+#                 Not on a PR where a verified Gemini receipt ([J12]) from after that first reply covers the last code commit
 #   poller-down   a Codex CLI order (first line `codex-cli: build` or `codex-cli: fix`) on an open or closed
 #                 issue, posted in the last 7 days and older than --poller-after (default 20), with no later
 #                 comment in the repo starting `codex-cli: started`, `done`, `blocked` or `bounced` by the order's
@@ -134,6 +135,38 @@ answer_reviews() { # answer_reviews FILE: a Codex review or receipt answers ever
   if awk -F'\t' '$2 == "review" || $2 == "retry" {f=1} END {exit !f}' "$f"; then
     awk -F'\t' '$2 != "review" && $2 != "retry"' "$f" > "$f.tmp"; mv "$f.tmp" "$f"
   else answer "$f" task; fi
+}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
+gemini_receipt() { # gemini_receipt PR SINCE DEFAULT_BRANCH: 0 when a Gemini receipt posted after SINCE stands in for Codex on the
+  # PR's last code commit (the last one outside .team/reviews/**, as the merge workflow finds it): by github-actions[bot], its sha
+  # that commit or a later one, its digest its text's, its run a finished dispatch of agent-team-model-review.yml for this PR, sha
+  # and digest by the owner or $AGENT_ACCOUNT. Clean or not: either way the review is done. Reads $TMP/comments
+  local shas c names later="" code="" gs gr gd gb text
+  jq -r --argjson since "$2" '.[] | select(.user.login == "github-actions[bot]" and (.created_at|fromdateiso8601) >= $since) | (.body // "") as $b
+      | select($b | test("^\\s*<!-- gemini-review-receipt"))
+      | [((($b | capture("Reviewed commit:\\*\\*\\s*`(?<s>[0-9a-f]{7,40})`").s)) // "-"), ((($b | capture("\\*\\*Run:\\*\\*\\s*(?<r>[0-9]+)").r)) // "-"),
+         ((($b | capture("\\*\\*Digest:\\*\\*\\s*(?<d>[0-9a-f]{64})").d)) // "-"), ($b | @base64)] | @tsv' "$TMP/comments" > "$TMP/receipts" 2>/dev/null
+  [ -s "$TMP/receipts" ] || return 1
+  shas="$(pages "repos/$R/pulls/$1/commits?per_page=100" | jq -r '.[].sha')" || return 1
+  for c in $(awk '{a[NR]=$0} END {for (i=NR; i>0; i--) print a[i]}' <<< "$shas"); do
+    later="$later $c"
+    names="$(api "repos/$R/commits/$c" | jq -r '(.files // [])[] | .filename, (.previous_filename // empty)')" || return 1
+    if grep . <<< "$names" | grep -qv '^\.team/reviews/'; then code="$c"; break; fi
+    [ "$(grep -c . <<< "$names")" -lt 300 ] || return 1   # more files than one page shows: unknown
+  done
+  [ -n "$code" ] || return 1
+  while IFS=$'\t' read -r gs gr gd gb; do
+    [ "$gs" != - ] && [ "$gr" != - ] && [ "$gd" != - ] || continue
+    for c in $later; do [[ $c == "$gs"* ]] && break; done
+    [[ $c == "$gs"* ]] || continue
+    text="$(base64 --decode <<< "$gb" | tr -d '\r' | awk 'f {print} /^$/ {f=1}')"
+    [ "$(printf '%s' "$text" | sha256)" = "$gd" ] || continue
+    opt "repos/$R/actions/runs/$gr" | jq -e --arg def "$3" --arg t "agent-team-model-review PR $1 $gs $gd" --arg owner "${R%%/*}" --arg agent "${AGENT_ACCOUNT:-}" '
+        def ours: (. // "" | ascii_downcase) as $w | $w != "" and ($w == ($owner|ascii_downcase) or $w == ($agent|ascii_downcase));
+        .event == "workflow_dispatch" and .head_branch == $def and .path == ".github/workflows/agent-team-model-review.yml" and .status == "completed"
+        and .conclusion == "success" and .display_title == $t and (.actor.login|ours) and (.triggering_actor.login|ours)' >/dev/null 2>&1 && return 0
+  done < "$TMP/receipts"
+  return 1
 }
 content() { opt "repos/$R/contents/$1?ref=$2" | jq -r '.content // empty' 2>/dev/null | base64 --decode 2>/dev/null; }
 field() { sed -n "s/^$1: *//p" | head -1; }
@@ -324,6 +357,8 @@ watch_repo() {
     done < <(sort -n -k1,1 "$TMP/ev")
     # the streak: usage-limit replies since the last finished answer (review, receipt, comment or 👍)
     read -r qfirst qlast < <(sort -t$'\t' -k1,1n -k2,2 "$TMP/quota" | awk -F'\t' '$2 == "e" {f = ""} $2 == "q" {if (f == "") f = $1; l = $1} END {if (f != "") print f, l}')
+    # a Gemini receipt that covers the code commit is the review this PR waited for (story BB)
+    if [ -n "$qfirst" ] && [ "$ispr" = true ] && gemini_receipt "$num" "$qfirst" "$def"; then continue; fi
     if [ -n "$qfirst" ]; then
       # the wait is the quota's, not an idle PR's: pr-idle would put it on the card [H1] holds back
       if [ "$ispr" = true ]; then awk -F'\t' -v r="$R" -v p="#$num " '!($1 == r && $2 == "pr-idle" && index($3, p) == 1)' "$STALLS" > "$STALLS.tmp"; mv "$STALLS.tmp" "$STALLS"; fi

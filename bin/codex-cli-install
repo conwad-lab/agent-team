@@ -9,6 +9,9 @@
 #   bin/codex-cli-install --agy         after --container: build the image with agy in it, let the human sign agy in
 #                                       INSIDE the container (never the Keychain), and run the trial `codex-cli-poll
 #                                       --agy-check`. It does not put agy in BUILD_PROVIDERS (§ Providers, agy)
+#   bin/codex-cli-install --reviews     after the install: load the job se.agent-team.model-review (every 10 minutes: Gemini reviews
+#                                       a PR that waits on Codex's spent quota) and print the steps left. It does not fill in
+#                                       REVIEW_REPOS, so nothing is reviewed until the human does (§ Reserve reviews)
 #
 # It checks codex, gh, git and jq, that `codex login status` is a ChatGPT sign-in, lists old local Codex loops and
 # offers to stop them, stores the fine-grained token in the login Keychain (typed into `security`'s own prompt, never
@@ -24,14 +27,17 @@ case "${1:-}" in
   --uninstall) MODE=uninstall ;;
   --container) MODE=container ;;
   --agy) MODE=container; WITH_AGY=1 ;;
+  --reviews) MODE=reviews ;;
   "") ;;
-  *) echo "usage: codex-cli-install [--dry-run | --uninstall | --container | --agy]" >&2; exit 2 ;;
+  *) echo "usage: codex-cli-install [--dry-run | --uninstall | --container | --agy | --reviews]" >&2; exit 2 ;;
 esac
 
 LABEL=se.agent-team.codex-cli
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 UPD_LABEL=se.agent-team.tools-update
 UPD_PLIST="$HOME/Library/LaunchAgents/$UPD_LABEL.plist"
+REV_LABEL=se.agent-team.model-review
+REV_PLIST="$HOME/Library/LaunchAgents/$REV_LABEL.plist"
 CONF="$HOME/.config/agent-team/codex-cli.env"
 LOGS="$HOME/Library/Logs/agent-team"
 ITEM=agent-team-codex-cli
@@ -52,9 +58,11 @@ if [ "$MODE" = uninstall ]; then
   done
   launchctl bootout "gui/$(id -u)" "$UPD_PLIST" 2>/dev/null || true
   rm -f "$UPD_PLIST"
+  launchctl bootout "gui/$(id -u)" "$REV_PLIST" 2>/dev/null || true
+  rm -f "$REV_PLIST"
   security delete-generic-password -s "$ITEM" >/dev/null 2>&1 || true
   rm -f "$CONF"
-  say "Avinstallerat: jobben $LABEL (alla platser) och $UPD_LABEL, Keychain-posten $ITEM och $CONF är borta. Arbetsmappen ligger kvar."
+  say "Avinstallerat: jobben $LABEL (alla platser), $UPD_LABEL och $REV_LABEL, Keychain-posten $ITEM och $CONF är borta. Arbetsmappen ligger kvar."
   exit 0
 fi
 
@@ -154,6 +162,42 @@ if [ "$MODE" = container ]; then
   exit 0
 fi
 
+# ---- the reserve reviewer: its own launchd job, loaded but idle until the human lists a repo in REVIEW_REPOS
+if [ "$MODE" = reviews ]; then
+  [ -f "$CONF" ] || die "ingen config ($CONF). Kör installationsraden utan --reviews först."
+  for c in agy gh git jq security launchctl; do command -v "$c" >/dev/null || die "$c saknas (installera det och kör raden igen)."; done
+  # shellcheck disable=SC1090
+  WORK_DIR="$( (. "$CONF"; printf '%s' "${WORK_DIR:-}") )"
+  # the job runs from the poller's own clone, never from a checkout someone works in
+  SRC="$WORK_DIR/agent-team"
+  [ -f "$SRC/bin/model-review-poll" ] && [ -f "$SRC/assets/codex-cli/$REV_LABEL.plist" ] || die "pollerns klon ($SRC) saknar bin/model-review-poll. Kör git pull där och sedan raden igen."
+  REV_PATH="$(for c in agy gh git jq; do dirname "$(command -v "$c")"; done | awk '!s[$0]++' | paste -sd: -):/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  mkdir -p "$LOGS" "$(dirname "$REV_PLIST")"
+  render_plist "$SRC/assets/codex-cli/$REV_LABEL.plist" "$SRC/bin/model-review-poll" "$REV_PATH" "$LOGS" > "$REV_PLIST"
+  launchctl bootout "gui/$(id -u)" "$REV_PLIST" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$REV_PLIST"
+  say "✓ launchd-jobbet $REV_LABEL laddat (var 10:e minut)"
+  # shellcheck disable=SC1090
+  ITEM="$( (. "$CONF"; printf '%s' "${KEYCHAIN_ITEM:-$ITEM}") )"
+  # shellcheck disable=SC1090
+  CHECK_REPO="$( (. "$CONF"; set -- ${REVIEW_REPOS:-$REPOS}; printf '%s' "${1:-}") )"
+  TOKEN="$(security find-generic-password -s "$ITEM" -w 2>/dev/null || true)"
+  if [ -n "$TOKEN" ] && [ -n "$CHECK_REPO" ] && GH_TOKEN="$TOKEN" gh api "repos/$CHECK_REPO/actions/runs?per_page=1" >/dev/null 2>&1; then
+    say "✓ token får läsa Actions i $CHECK_REPO (att den också får skriva syns först vid ett riktigt kvitto)"
+  else
+    say "✗ token får inte läsa Actions i ${CHECK_REPO:-repot}. Ge den Actions: read and write på GitHub (team/CODEX-CLI.md § Reserve reviews)."
+  fi
+  unset TOKEN
+  say ""
+  say "Provkörning (skriver inget):"
+  "$SRC/bin/model-review-poll" --dry-run || true
+  say ""
+  say "Kvar att göra för hand, per repo:"
+  say "  1. Sätt repovariabeln GEMINI_REVIEWER till github-actions[bot] (Settings, Secrets and variables, Actions, Variables)."
+  say "  2. Lägg till repot i $CONF: REVIEW_REPOS=\"ägare/repo\". Tomt eller borta = av."
+  exit 0
+fi
+
 if [ "$MODE" = dry ]; then
   [ -n "$HERE" ] && [ -f "$HERE/assets/codex-cli/$LABEL.plist" ] || die "--dry-run needs a checkout of agent-team"
   say "Dry run: nothing is written."
@@ -167,6 +211,8 @@ if [ "$MODE" = dry ]; then
   say "Container mode is a separate, later step: --container builds assets/codex-cli/Dockerfile and writes CODEX_CONTAINER=1 and CODEX_IMAGE."
   say "and the nightly update job $UPD_PLIST (team/MODELS.md):"
   render_plist "$HERE/assets/codex-cli/$UPD_LABEL.plist" "\$HOME/agent-team-builds/agent-team/bin/tools-update" "\$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$LOGS"
+  say "The reserve reviewer is a separate, later step: --reviews loads $REV_PLIST (team/CODEX-CLI.md § Reserve reviews):"
+  render_plist "$HERE/assets/codex-cli/$REV_LABEL.plist" "\$HOME/agent-team-builds/agent-team/bin/model-review-poll" "\$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$LOGS"
   exit 0
 fi
 
@@ -200,7 +246,7 @@ REPOS="$(ask 'Repon' "$TEAM_REPOS")"
 OLD_MODELS=""; OLD_MODEL=""; OLD_MAX=""; OLD_FREE=""; OLD_BOX=""; OLD_PROV=""; OLD_COOL=""
 if [ -f "$CONF" ]; then
   # container mode's lines (--container wrote them, or the human) are carried over as they stand
-  OLD_BOX="$(grep -E '^(CODEX_CONTAINER|CODEX_IMAGE|CODEX_CONTAINER_LIMITS|CODEX_CONTAINER_USER|CODEX_EGRESS|CODEX_EFFORT|AGY_HOME|AGY_MODEL|AGY_MIN_LEFT|AGY_USAGE_MATCH|AGY_USAGE_TTL_MIN|AGY_LIMIT_MIN|AGY_FLAGS)=' "$CONF" || true)"
+  OLD_BOX="$(grep -E '^(CODEX_CONTAINER|CODEX_IMAGE|CODEX_CONTAINER_LIMITS|CODEX_CONTAINER_USER|CODEX_EGRESS|CODEX_EFFORT|AGY_HOME|AGY_MODEL|AGY_MIN_LEFT|AGY_USAGE_MATCH|AGY_USAGE_TTL_MIN|AGY_LIMIT_MIN|AGY_FLAGS|REVIEW_REPOS|GEMINI_MODEL)=' "$CONF" || true)"
   # shellcheck disable=SC1090
   OLD_MAX="$( (. "$CONF"; printf '%s' "${MAX_RUNS:-}") 2>/dev/null || true)"
   # shellcheck disable=SC1090

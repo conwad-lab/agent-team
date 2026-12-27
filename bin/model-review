@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bin/model-review [--dry-run] <owner/repo> <pr>
+# bin/model-review [--dry-run] [--head <sha>] <owner/repo> <pr>
 # Runs on the host (agy needs the host's own login; runner VMs have none). Reviews the PR's current head with Gemini Neon from an empty
 # directory that holds only one text file made from the diff and the changed files, checks that the answer is a real verdict, starts `agent-team-model-review.yml`, which
 # posts the receipt as github-actions[bot], and wakes the merge job with `Gemini review posted, head <sha>` (team/SETUP.md § Walls in
@@ -7,19 +7,23 @@
 # directory, with the prompt as $1) so the script can be tested offline. --dry-run does everything up to the dispatch, prints the review, the
 # digest and the command it would run, and posts nothing. A file the review did not read whole (over 200000 bytes, binary, a Git LFS pointer, a symlink or a submodule) is listed in the
 # review text as an M line and turns the verdict into FINDINGS, so such a receipt never counts as a clean review.
+# --head <sha> (bin/model-review-poll): review that head only. When the PR's head is another, exit 3 before anything is read or reviewed.
 set -euo pipefail
 trap 'echo "model-review: a step failed (line $LINENO): nothing posted" >&2' ERR
-dry=0; npos=0; repo=""; pr=""
+dry=0; npos=0; repo=""; pr=""; want=""; prev=""
 for a in "$@"; do
+  if [ "$prev" = --head ]; then want=$a; prev=""; [[ $want =~ ^[0-9a-f]{40}$ ]] || { echo "--head takes a full commit sha" >&2; exit 2; }; continue; fi
   case "$a" in
     --dry-run) dry=1 ;;
+    --head) prev=--head ;;
     -*) echo "unknown option: $a" >&2; exit 2 ;;
     *) npos=$((npos + 1)); [ "$npos" = 1 ] && repo=$a; [ "$npos" = 2 ] && pr=$a ;;
   esac
 done
-[ "$npos" = 2 ] || { echo "usage: bin/model-review [--dry-run] <owner/repo> <pr>" >&2; exit 2; }
+[ "$npos" = 2 ] && [ -z "$prev" ] || { echo "usage: bin/model-review [--dry-run] [--head <sha>] <owner/repo> <pr>" >&2; exit 2; }
 [[ $pr =~ ^[0-9]+$ ]] || { echo "pr must be a number" >&2; exit 2; }
 pj=$(gh api "repos/$repo/pulls/$pr"); head=$(jq -r .head.sha <<<"$pj")
+[ -z "$want" ] || [ "$head" = "$want" ] || { echo "the head is $head, not $want: nothing reviewed" >&2; exit 3; }
 [ "$(jq -r .state <<<"$pj")" = open ] || { echo "PR is not open" >&2; exit 1; }
 [ "$(jq -r '.head.repo.full_name // ""' <<<"$pj")" = "$repo" ] || { echo "the head comes from another repo: not reviewed here" >&2; exit 1; }
 commits=$(gh api --paginate "repos/$repo/pulls/$pr/commits" --jq '.[] | (.commit.message // "")')

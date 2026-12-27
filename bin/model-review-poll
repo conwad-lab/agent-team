@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# model-review-poll: one tick of the reserve reviewer (story BB; team/SETUP.md § Model review, team/CODEX-CLI.md § Reserve reviews).
+#
+# launchd runs this every 10 minutes on the host Mac (bin/codex-cli-install --reviews). Each tick picks at most one open PR
+# in REVIEW_REPOS that waits only on Codex's spent quota, runs `bin/model-review` on it and exits.
+#
+#   bin/model-review-poll            one tick
+#   bin/model-review-poll --dry-run  name the PR a tick would review, or why each open PR is skipped; runs and posts nothing
+#
+# A PR is reviewed only when all of this holds; anything that cannot be read is a skip, never a yes:
+#   1. Codex's latest answer is its usage-limit reply, and Codex has neither finished nor is running a review of the last code
+#      commit (the last one that touches anything outside .team/reviews/**, as the merge workflow finds it)
+#   2. it is open, from the same repo, against the default branch, opened by a login in ALLOW, and not a `board:` PR
+#   3. no changed file, rename sources included, is under supabase/migrations/ or on the repo's Human-only paths ([D5])
+#   4. Gemini or agy did not build it ([J12])
+#   5. no Gemini receipt covers that code commit, and fewer than two tries were made on it
+# Every check is for one head; `bin/model-review --head` stops before the review when the PR has moved on.
+#
+# Config: the poller's, ${CODEX_CLI_ENV:-~/.config/agent-team/codex-cli.env}. Off without REVIEW_REPOS. Log: WORK_DIR/reviews.log.
+# Bash 3.2 compatible (macOS /bin/bash). Text from GitHub is data: it is never evaluated, only passed to jq, grep and awk.
+set -uo pipefail
+
+DRY=0
+case "${1:-}" in "") ;; --dry-run) DRY=1 ;; *) echo "usage: bin/model-review-poll [--dry-run]" >&2; exit 2 ;; esac
+[ $# -le 1 ] || { echo "usage: bin/model-review-poll [--dry-run]" >&2; exit 2; }
+die() { echo "model-review-poll: $1" >&2; exit 2; }
+
+HERE="$(cd "$(dirname "$0")" && pwd)" || exit 2
+CONF="${CODEX_CLI_ENV:-$HOME/.config/agent-team/codex-cli.env}"
+[ -f "$CONF" ] || die "no config at $CONF (run bin/codex-cli-install)"
+REVIEW_REPOS=""   # only the config turns it on, never a stray environment variable
+# shellcheck disable=SC1090
+. "$CONF" || die "could not read $CONF"
+if [ "${ENABLED:-0}" != 1 ] || [ -z "${REVIEW_REPOS// /}" ]; then
+  [ "$DRY" = 0 ] || echo "off: REVIEW_REPOS is empty or ENABLED is not 1 in $CONF"
+  exit 0
+fi
+WORK_DIR="${WORK_DIR:?WORK_DIR missing in $CONF}"
+ALLOW="${ALLOW:?ALLOW missing in $CONF}"
+KEYCHAIN_ITEM="${KEYCHAIN_ITEM:-agent-team-codex-cli}"
+HOST="${HOST:-host}"; HUMAN="${HUMAN:-Conny}"
+for r in $REVIEW_REPOS; do
+  [[ "$r" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "REVIEW_REPOS holds owner/name, not '$r'"
+done
+# shellcheck disable=SC1091
+. "$HERE/provider-lib" || die "could not read bin/provider-lib"
+CODEX_BOT='chatgpt-codex-connector[bot]'
+RECEIPT_BOT='github-actions[bot]'
+now() { date +%s; }
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
+[ -d "$WORK_DIR" ] || die "WORK_DIR $WORK_DIR does not exist"
+if provider_cooling agy; then
+  [ "$DRY" = 0 ] || echo "agy is cooling down until $(provider_iso "$(provider_end agy)"): no review starts"
+  exit 0
+fi
+REAL_AGY="$(command -v agy || true)"
+[ -n "$REAL_AGY" ] || die "agy is not on PATH"
+TOKEN="$(security find-generic-password -s "$KEYCHAIN_ITEM" -w 2>/dev/null || true)"
+[ -n "$TOKEN" ] || die "no token in the Keychain item $KEYCHAIN_ITEM"
+export GH_TOKEN="$TOKEN"; unset TOKEN
+
+TMP="$(mktemp -d)" || exit 2
+LOCK=""
+cleanup() { rm -rf "$TMP"; [ -z "$LOCK" ] || rm -rf "$LOCK"; }
+trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+
+if [ "$DRY" = 0 ]; then
+  L="$WORK_DIR/.lock.review"
+  if ! mkdir "$L" 2>/dev/null; then
+    # a dead holder's lock, or one older than an hour (a review takes at most about 40 minutes), is stale
+    pid="$(cat "$L/pid" 2>/dev/null || true)"; age=$(( $(now) - $(mtime "$L" 2>/dev/null || now) ))
+    if [ "$age" -lt 3600 ] && { [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null; }; then exit 0; fi
+    mv "$L" "$L.stale.$$" 2>/dev/null || exit 0
+    rm -rf "$L.stale.$$"
+    mkdir "$L" 2>/dev/null || exit 0
+  fi
+  LOCK="$L"; echo $$ > "$L/pid"
+fi
+
+skip() { [ "$DRY" = 0 ] || echo "skip $REPO#$PR: $1"; return 1; }
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" | tee -a "$WORK_DIR/reviews.log"; }
+allowed() { local a u; u="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"; for a in $(printf '%s' "$ALLOW" | tr 'A-Z' 'a-z'); do [ "$a" = "$u" ] && return 0; done; return 1; }
+
+# quota_since: the epoch of the first usage-limit reply in the open streak, nothing when there is none; 1 when a read failed.
+# The same reading as bin/watch: a later review, receipt, other Codex comment or 👍 ends the streak; the summary is no answer.
+quota_since() {
+  local ev="$TMP/ev" q="$TMP/q" t kind cid re thumb first last
+  gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" > "$TMP/comments" || return 1
+  jq -r --arg bot "$CODEX_BOT" '.[] | (.body // "") as $b | (.user.login // "") as $u |
+      [(.created_at|fromdateiso8601),
+       (if $u == $bot then (if ($b|test("^\\s*<!-- codex-review-receipt")) then "e"
+                            elif ($b|test("codex-pull-request-review-summary|codex-review-state:")) then "-"
+                            elif ($b|test("codex-review-receipt")) then "e"
+                            elif ($b|test("usage limit"; "i")) then "q" else "e" end)
+        elif ($u|endswith("[bot]")) then "-"
+        elif ($b|test("^@codex\\b";"m")) then "ask" else "-" end), .id] | @tsv' "$TMP/comments" > "$ev" || return 1
+  grep -q "$(printf '\tq\t')" "$ev" || return 0
+  gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" > "$TMP/reviews" || return 1
+  jq -r --arg bot "$CODEX_BOT" '.[] | select(.user.login == $bot) | [((.submitted_at // "1970-01-01T00:00:00Z")|fromdateiso8601), "e", .id] | @tsv' "$TMP/reviews" >> "$ev" || return 1
+  : > "$q"; : > "$TMP/eyes"
+  while IFS=$'\t' read -r t kind cid; do
+    case "$kind" in
+      e|q) printf '%s\t%s\n' "$t" "$kind" >> "$q" ;;
+      ask)
+        re="$(gh api --paginate "repos/$REPO/issues/comments/$cid/reactions")" || return 1
+        thumb="$(jq -r --arg bot "$CODEX_BOT" --arg t "$t" '[.[] | select(.user.login == $bot and .content == "+1")] |
+            if length == 0 then empty else ([.[] | (.created_at // empty) | fromdateiso8601] | max // $t) end' <<<"$re")" || return 1
+        [ -z "$thumb" ] || printf '%s\te\n' "$thumb" >> "$q"
+        jq -e --arg bot "$CODEX_BOT" 'any(.[]; .user.login == $bot and .content == "eyes")' <<<"$re" >/dev/null && echo "$t" >> "$TMP/eyes" ;;
+    esac
+  done < "$ev"
+  read -r first last < <(sort -t$'\t' -k1,1n -k2,2 "$q" | awk -F'\t' '$2 == "e" {f = ""} $2 == "q" {if (f == "") f = $1; l = $1} END {if (f != "") print f, l}')
+  [ -n "${first:-}" ] || return 0
+  # a request after the last quota reply that Codex marked 👀 less than an hour ago: Codex is at it again
+  if awk -v l="$last" -v n="$(now)" '$1 > l && n - $1 < 3600 {f=1} END {exit !f}' "$TMP/eyes"; then echo running; else echo "$first"; fi
+}
+
+# eligible: 0 when the PR's head HEAD may be reviewed now; sets CODE (the last code commit). Says why not on a dry run.
+eligible() {
+  local pj shas c files kind s names n p agents ts line globs count
+  CODE=""
+  pj="$(gh api "repos/$REPO/pulls/$PR")" || { skip "the PR could not be read"; return 1; }
+  [ "$(jq -r '.state + " " + .head.sha' <<<"$pj")" = "open $HEAD" ] || { skip "the head moved or the PR closed"; return 1; }
+  # the last commit outside .team/reviews/**, as the merge workflow finds it; the list must end at the head
+  gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" > "$TMP/commits" || { skip "the commits could not be read"; return 1; }
+  shas="$(jq -r '.[].sha' "$TMP/commits")" || { skip "the commits could not be read"; return 1; }
+  [ "$(tail -n 1 <<<"$shas")" = "$HEAD" ] || { skip "the commit list does not end at the head"; return 1; }
+  LATER=""
+  for c in $(awk '{a[NR]=$0} END {for (i=NR; i>0; i--) print a[i]}' <<<"$shas"); do
+    LATER="$LATER $c"
+    files="$(gh api --paginate "repos/$REPO/commits/$c" --jq '(.files // [])[] | .filename, (.previous_filename // empty)')" || { skip "the files of ${c:0:7} could not be read"; return 1; }
+    [ "$(grep -c . <<<"$files")" -lt 3000 ] || { skip "commit ${c:0:7} lists 3000 files"; return 1; }
+    if grep . <<<"$files" | grep -qv '^\.team/reviews/'; then CODE="$c"; break; fi
+  done
+  [ -n "$CODE" ] || { skip "no commit outside .team/reviews/"; return 1; }
+  # Codex's own evidence for that commit, what the merge workflow counts: a receipt, a review on it, the status summary
+  jq -r --arg bot "$CODEX_BOT" '.[] | select(.user.login == $bot) | (.body // "") as $b
+      | if ($b | test("^\\s*<!-- codex-review-receipt")) then ["receipt", ((($b | capture("Reviewed commit:\\*\\*\\s*`(?<s>[0-9a-f]{7,40})`").s)) // "-"), "-"]
+        elif ($b | test("codex-pull-request-review-summary")) then
+          ($b | capture("\"code_review\":(\\{|&#123;)\"commit_sha\":\"(?<c>[0-9a-f]{40})\",\"has_any_findings\":[a-z]+,\"has_unresolved_findings\":[a-z]+,\"status\":\"(?<s>[a-z_]+)\"")) as $m
+          | ["summary", $m.c, $m.s]
+        else empty end | @tsv' "$TMP/comments" > "$TMP/evidence" || { skip "Codex's comments could not be read"; return 1; }
+  while IFS=$'\t' read -r kind s n; do
+    case "$kind" in
+      receipt) if [ "$s" != - ] && [[ $CODE == "$s"* ]]; then skip "Codex has reviewed ${CODE:0:7} (receipt)"; return 1; fi ;;
+      summary) [ "$s" = "$CODE" ] || continue
+        case "$n" in
+          completed) skip "Codex has reviewed ${CODE:0:7} (summary)"; return 1 ;;
+          running|queued|pending|in_progress) skip "Codex is reviewing ${CODE:0:7}"; return 1 ;;
+        esac ;;
+    esac
+  done < "$TMP/evidence"
+  n="$(jq -r --arg bot "$CODEX_BOT" --arg c "$CODE" '.[] | select(.user.login == $bot and .commit_id == $c) | .id' "$TMP/reviews")" || { skip "the reviews could not be read"; return 1; }
+  [ -z "$n" ] || { skip "Codex has reviewed ${CODE:0:7} (review)"; return 1; }
+  # one Gemini review per code commit, whatever it said: findings are never re-rolled
+  s="$(jq -r --arg bot "$RECEIPT_BOT" '.[] | select(.user.login == $bot) | (.body // "") | select(test("^\\s*<!-- gemini-review-receipt"))
+      | (capture("Reviewed commit:\\*\\*\\s*`(?<s>[0-9a-f]{7,40})`").s) // empty' "$TMP/comments")" || { skip "the receipts could not be read"; return 1; }
+  for n in $s; do for c in $LATER; do
+    if [[ $c == "$n"* ]]; then skip "a Gemini receipt covers ${CODE:0:7}"; return 1; fi
+  done; done
+  if { jq -r '(.body // ""), .head.ref' <<<"$pj"; jq -r '.[].commit.message // ""' "$TMP/commits"; } | tr -d '\r' \
+      | grep -iE '^[[:space:]]*built-by:[[:space:]]*(agy|gemini).*$|^[[:space:]]*co-authored-by:.*gemini|^(agy|gemini)/' >/dev/null; then
+    skip "built by Gemini or agy: Codex reviews it"; return 1
+  fi
+  # paths: the whole list, rename sources included, or nothing
+  gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > "$TMP/files" || { skip "the file list could not be read"; return 1; }
+  count="$(jq -s 'map(length) | add // 0' "$TMP/files")" || count=""
+  { [ -n "$count" ] && [ "$count" = "$(jq -r '.changed_files // "unknown"' <<<"$pj")" ] && [ "$count" -gt 0 ] && [ "$count" -lt 3000 ]; } \
+    || { skip "the file list is not whole"; return 1; }
+  [ "$(jq -s '[.[][] | .filename, (.previous_filename // empty) | select(test("[\n\r]"))] | length' "$TMP/files")" = 0 ] || { skip "a file name holds a line break"; return 1; }
+  names="$(jq -r '.[] | .filename, (.previous_filename // empty)' "$TMP/files")" || { skip "the file list could not be read"; return 1; }
+  agents="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/AGENTS.md?ref=$DEFB")" || { skip "AGENTS.md could not be read"; return 1; }
+  ts="$(tr -d '\r' <<<"$agents" | awk '/^## Team settings[[:space:]]*$/ {f=1; print; next} /^## / {f=0} f')"
+  [ -n "$ts" ] || { skip "AGENTS.md has no Team settings"; return 1; }
+  line="$(sed -n 's/^- \*\*Human-only paths:\*\*//p' <<<"$ts" | sed 's/<!--.*//')"   # no line: none, as in the merge workflow
+  if sed 's/`[^`]*`//g; s/none//; s/[,[:space:]]//g' <<<"$line" | grep . >/dev/null; then skip "the Human-only paths line cannot be read"; return 1; fi
+  globs="$(grep -o '`[^`]*`' <<<"$line" | tr -d '`')"
+  while IFS= read -r n; do
+    case "$n" in supabase/migrations/*|*/supabase/migrations/*) skip "$n is a migration: it waits for Codex"; return 1 ;; esac
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      # shellcheck disable=SC2053
+      if [[ $n == $p ]] || [[ $p == */ && $n == "$p"* ]] || [[ $n == "$p"/* ]]; then skip "$n is on Human-only paths"; return 1; fi
+    done <<<"$globs"
+  done <<<"$names"
+  TRIES="$WORK_DIR/.review/$(printf '%s' "$REPO" | tr / -)-$PR-$CODE"
+  tries="$(cat "$TRIES" 2>/dev/null || echo 0)"; [[ "$tries" =~ ^[0-9]+$ ]] || tries=2   # a damaged count is no free try
+  if [ "$tries" -ge 2 ]; then gave_up; skip "two tries on ${CODE:0:7} posted nothing"; return 1; fi
+  # everything above was read for HEAD: it must still be the head
+  [ "$(gh api "repos/$REPO/pulls/$PR" --jq '.state + " " + .head.sha')" = "open $HEAD" ] || { skip "the head moved during the checks"; return 1; }
+}
+
+# gave_up: one log line and one PR comment after the second try, also when that try was killed before it could say so
+gave_up() {
+  [ "$DRY" = 0 ] && [ ! -e "$TRIES.said" ] || return 0
+  gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="Gemini review failed twice, head $HEAD
+
+The PR waits for Codex. The reason is in the host's log.
+
+— Reserve reviewer ($HOST) on behalf of $HUMAN" >/dev/null || return 0
+  : > "$TRIES.said"
+  log "$REPO#$PR ${CODE:0:7} gave up after two tries"
+}
+
+review() {
+  local rc quota=0
+  mkdir -p "$WORK_DIR/.review" "$TMP/shim" || return 1
+  # before the run, so a killed run counts
+  printf '%s\n' $(( tries + 1 )) > "$TRIES" || return 1
+  # model-review swallows agy's stdout when agy fails, and a quota error may stand there: an `agy` first on its PATH runs the
+  # real one with the same arguments and keeps a copy of its stdout and its exit code
+  printf '#!/bin/bash\nset -o pipefail\n%q "$@" | tee %q\nrc=$?\necho "$rc" > %q\nexit "$rc"\n' "$REAL_AGY" "$TMP/agy.out" "$TMP/agy.rc" > "$TMP/shim/agy"
+  chmod +x "$TMP/shim/agy"
+  [ -z "${GEMINI_MODEL:-}" ] || export GEMINI_MODEL
+  env -u REVIEW_CMD PATH="$TMP/shim:$PATH" "$HERE/model-review" --head "$HEAD" "$REPO" "$PR" > "$TMP/out" 2>&1; rc=$?
+  cat "$TMP/out"
+  if [ "$rc" = 0 ]; then log "$REPO#$PR ${CODE:0:7} reviewed"; return 0; fi
+  if [ "$rc" = 3 ]; then uncount; echo "$REPO#$PR: the head moved before the review; nothing was run"; return 0; fi
+  # agy's own words only, and its stdout only when agy itself failed or said next to nothing: a review may quote a quota error
+  provider_quota agy "$TMP/out" && quota=1
+  if [ "$quota" = 0 ] && [ -f "$TMP/agy.out" ] && { [ "$(cat "$TMP/agy.rc" 2>/dev/null)" != 0 ] || [ "$(grep -c . "$TMP/agy.out")" -le 5 ]; } \
+     && provider_quota agy "$TMP/agy.out"; then quota=1; cp "$TMP/agy.out" "$TMP/out"; fi
+  if [ "$quota" = 1 ]; then
+    uncount
+    log "$REPO#$PR ${CODE:0:7} Gemini's quota is spent, back $(provider_iso "$(provider_cool agy "$TMP/out")")"
+    return 0
+  fi
+  log "$REPO#$PR ${CODE:0:7} try $(( tries + 1 )) failed: $(grep . "$TMP/out" | tail -n 1 | cut -c1-200)"
+  [ $(( tries + 1 )) -lt 2 ] || gave_up
+}
+uncount() { if [ "$tries" = 0 ]; then rm -f "$TRIES"; else printf '%s\n' "$tries" > "$TRIES"; fi; }
+
+# ---- candidates in every repo, the oldest quota wait first
+: > "$TMP/wait"
+for REPO in $REVIEW_REPOS; do
+  PR="-"
+  DEFB="$(gh api "repos/$REPO" --jq .default_branch)" && [ -n "$DEFB" ] || { echo "model-review-poll: cannot read $REPO" >&2; continue; }
+  gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" > "$TMP/prs" || { echo "model-review-poll: cannot list the PRs of $REPO" >&2; continue; }
+  jq -r '.[] | [.number, .head.sha, (.head.repo.full_name // "-"), .base.ref, (.user.login // "-"), (.title // "" | gsub("[\t\n]"; " "))] | @tsv' "$TMP/prs" > "$TMP/list" || continue
+  while IFS=$'\t' read -r PR HEAD from base author title; do
+    [[ "$PR" =~ ^[0-9]+$ ]] && [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] || continue
+    [ "$from" = "$REPO" ] || { skip "the head comes from another repo"; continue; }
+    [ "$base" = "$DEFB" ] || { skip "the base is not $DEFB"; continue; }
+    allowed "$author" || { skip "opened by $author, who is not in ALLOW"; continue; }
+    case "$title" in board:*) skip "a board PR"; continue ;; esac
+    since="$(quota_since)" || { skip "Codex's answers could not be read"; continue; }
+    [ "$since" != running ] || { skip "Codex is working on a later request"; continue; }
+    [ -n "$since" ] || { skip "Codex's latest answer is not a usage-limit reply"; continue; }
+    printf '%s\t%s\t%s\t%s\t%s\n' "$since" "$REPO" "$PR" "$HEAD" "$DEFB" >> "$TMP/wait"
+  done < "$TMP/list"
+done
+sort -n -k1,1 "$TMP/wait" > "$TMP/order"
+while IFS=$'\t' read -r since REPO PR HEAD DEFB <&3; do
+  # read again: the file holds the last PR's comments and reviews, and Codex may have answered since
+  again="$(quota_since)" && [[ "$again" =~ ^[0-9]+$ ]] || { skip "no longer waiting on the quota"; continue; }
+  eligible || continue
+  if [ "$DRY" = 1 ]; then echo "would review $REPO#$PR, head $HEAD (code commit ${CODE:0:7}, try $(( tries + 1 )))"; exit 0; fi
+  review; exit 0
+done 3< "$TMP/order"
+[ "$DRY" = 0 ] || echo "nothing to review"
+exit 0

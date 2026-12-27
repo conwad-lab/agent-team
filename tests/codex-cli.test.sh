@@ -1186,6 +1186,20 @@ check "installer --agy with a sign-in in place: the trial is green and agy is st
 (cd "$T" && unset CODEX_CLI_ENV && PATH="$T/bin:$PATH" bash "$SKILL/bin/codex-cli-install" --agy > "$T/insta" 2>&1); irc=$?
 check "installer --agy with CODEX_CONTAINER_USER=0:0: refused, agy is not signed in as root" '[ "$irc" = 1 ] && grep -q "aldrig 0" $T/insta && ! grep -q "agy login" $T/insta'
 cp "$T/iconf.user" "$ICONF"
+# the installer's --reviews: the job is loaded, REVIEW_REPOS is left to the human, --uninstall takes the job away
+mkdir -p "$T/rev/bin" "$T/rev/home/.config/agent-team" "$T/rev/work"; ln -s "$SKILL" "$T/rev/work/agent-team"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T/rev/launchctl" > "$T/rev/bin/launchctl"; printf '#!/bin/sh\nexit 0\n' > "$T/rev/bin/agy"; printf '#!/bin/sh\necho tok\n' > "$T/rev/bin/security"
+printf '#!/bin/sh\necho "$*" >> "%s"; echo "{}"\n' "$T/rev/gh" > "$T/rev/bin/gh"; chmod +x "$T/rev/bin/"*
+RCONF="$T/rev/home/.config/agent-team/codex-cli.env"; RPL="$T/rev/home/Library/LaunchAgents/se.agent-team.model-review.plist"
+printf 'ENABLED=1\nWORK_DIR="%s"\nREPOS="o/r o/r2"\nALLOW="conwad-lab"\n' "$T/rev/work" > "$RCONF"; cp "$RCONF" "$T/rev/conf.before"
+rinst() { (cd "$T" && unset CODEX_CLI_ENV && HOME="$T/rev/home" PATH="$T/rev/bin:$PATH" bash "$SKILL/bin/codex-cli-install" "$1" > "$T/instr" 2>&1); irc=$?; }
+rinst --reviews
+check "installer --reviews: the job runs model-review-poll every 10 minutes and is loaded" '[ "$irc" = 0 ] && grep -q "<string>se.agent-team.model-review</string>" $RPL && grep -q "<string>$T/rev/work/agent-team/bin/model-review-poll</string>" $RPL && grep -q "<integer>600</integer>" $RPL && ! grep -q "__" $RPL && grep -q "^bootstrap gui/.*se.agent-team.model-review.plist$" $T/rev/launchctl'
+check "installer --reviews: Actions read is checked, the config is untouched and the two manual steps are printed" 'grep -q "^api repos/o/r/actions/runs" $T/rev/gh && cmp -s "$RCONF" $T/rev/conf.before && grep -q "off: REVIEW_REPOS is empty" $T/instr && grep -q "GEMINI_REVIEWER" $T/instr && grep -q "REVIEW_REPOS=" $T/instr'
+rinst --uninstall
+check "installer --uninstall: the reviews job is stopped and its plist removed" '[ "$irc" = 0 ] && [ ! -e $RPL ] && grep -q "^bootout gui/.*se.agent-team.model-review.plist$" $T/rev/launchctl'
+check "installer: a re-run keeps REVIEW_REPOS, and the example leaves it off" 'grep -m1 "OLD_BOX=.*grep" "$SKILL/bin/codex-cli-install" | grep -q "|REVIEW_REPOS|" && ! grep -q "^REVIEW_REPOS" "$SKILL/assets/codex-cli/codex-cli.env.example"'
+check "installer dry-run: shows the reviews job as a separate step" 'grep -q "<string>se.agent-team.model-review</string>" $T/inst'
 # the installer uses the same check, before it makes, chmods or mounts anything (#98 M1)
 cp "$ICONF" "$T/iconf.keep"; mkdir -p "$T/home/x"; ln -s "$T/home/Library" "$T/ln-ilib"
 for bad in "$T/home/x/../.gemini" "$T/home//Library/agy" "$T/ln-ilib/agy" "$T/home/.codex/agy" "$T/home/." "$T/home/Library/Keychains" "$T"; do

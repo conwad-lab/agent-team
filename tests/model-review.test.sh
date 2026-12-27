@@ -55,6 +55,15 @@ setup "" "x/other"; run
 setup; PRN='7; rm' run
 [ "$(cat "$FAKE/rc")" = 2 ] && ! dispatched && ok "a PR number that is not a number is refused" || nok "pr number"
 
+# --head (story BB): the caller's checks were for one head, and only that head is reviewed
+runh() { HOME="$T" PATH="$T/bin:$PATH" REVIEW_CMD="touch $FAKE/asked; echo VERDICT: CLEAN" bash -c 'sleep() { :; }; export -f sleep; exec bash "$0" "$@"' "$SKILL/bin/model-review" "$@" > "$FAKE/out" 2>&1; echo $? > "$FAKE/rc"; }
+setup; runh --head "$H" o/r 7
+dispatched && [ "$(cat "$FAKE/rc")" = 0 ] && ok "--head with the PR's head: reviewed" || { nok "--head same"; cat "$FAKE/out"; }
+setup; runh --head 2222222222222222222222222222222222222222 o/r 7
+! dispatched && [ ! -e "$FAKE/asked" ] && [ "$(cat "$FAKE/rc")" = 3 ] && [ "$(grep -c . "$FAKE/calls")" = 1 ] && ok "--head with another head: exit 3 before anything is read or reviewed" || { nok "--head other"; cat "$FAKE/out"; }
+setup; runh --head abc o/r 7; a=$(cat "$FAKE/rc"); runh o/r 7 --head; b=$(cat "$FAKE/rc")
+[ "$a$b" = 22 ] && [ ! -s "$FAKE/calls" ] && ok "--head without a full sha is refused" || nok "--head bad sha"
+
 # 1: non-answers
 setup; CMD='printf "How can I help you today?\n"' run
 ! dispatched && [ "$(cat "$FAKE/rc")" = 1 ] && ok "a free-text answer posts nothing" || nok "non-answer"
