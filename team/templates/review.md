@@ -30,6 +30,10 @@ PR: #<n> · YYYY-MM-DD
 ## What I checked
 - tests run:
 - tried to break:
+- counter-test: <!-- [J13] When the story has a `Counter-test:` criterion: the fault you planted yourself, the check that went red and where it ran.
+     On the host Mac you cannot reach: ask the Coordinator for a run there (a device thread or the local loop) and cite its receipt; the human
+     is asked only for production. Not shown: a Must fix. The PR changes a gate, the merge workflow, a guard, a wall, a release step
+     or a host script's own test and the story has no criterion: a Must fix. Otherwise `none`. -->
 - scope vs story:
 
 ## Papercuts

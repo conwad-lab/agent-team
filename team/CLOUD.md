@@ -22,7 +22,7 @@ Claude judges except under [W8]. Codex attacks. [T1] The plan's **Estimate** nam
 3a. **Plan attack** when the plan's Files touch **Adversarial paths** or **Human-merge paths**, or for a `Rulebook story.`: Codex attacks the plan first (§ Builder 0). The Coordinator answers each M and S under the plan's `## Plan attack` (`changed in plan` or `disputed — <reason>`) and says go. [F5]
 4. **Start the Judge**, when the Builder asks, with only the repo, the PR number, and "follow `team/READING.md` § cloud judge". [F6] Under `codex-judged` without `agreed`, skip the Judge: mark eligible PRs ready after clean Codex review and Builder Outcome. [W8]
 5. **Judge** rules: `request-changes` wakes the Builder; `approve` → merge or card (§ Judge 5); `escalate` → the Coordinator writes the Operatör line and puts the dispute to the human. [F7]
-6. **After merge** the Coordinator checks the `## Signal` by the next routine run and logs one line: seen, not seen, or not yet measurable. A PR closed unmerged gets a Log line with the reason. [F8]
+6. **After merge** the Coordinator checks the `## Signal` by the next routine run and logs one line: `Signal: seen`, `not seen` or `not yet`. A PR closed unmerged gets a Log line with the reason. [F8]
 
 ## Builder
 

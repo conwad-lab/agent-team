@@ -197,7 +197,7 @@ check "unwritable board: exit 2 (S1)" '[ "$(cat "$T/rc")" = 2 ] && grep -q "cann
 
 # ---- estimates (story D): merged stories with an Estimate against their Outcome
 put repos/o/e <<< '{"default_branch":"main"}'
-printf '%s\n' .team/backlog/008-parts.md .team/plans/008-parts.md .team/reviews/008-parts.response.md .team/backlog/007-norounds.md .team/plans/007-norounds.md .team/reviews/007-norounds.response.md .team/backlog/001-held.md .team/backlog/002-rounds.md .team/backlog/003-switch.md .team/backlog/004-nooutcome.md .team/backlog/005-noest.md .team/backlog/006-open.md \
+printf '%s\n' .team/backlog/008-parts.md .team/plans/008-parts.md .team/reviews/008-parts.response.md .team/backlog/007-norounds.md .team/plans/007-norounds.md .team/reviews/007-norounds.response.md .team/backlog/010-waits.md .team/backlog/011-gone.md .team/backlog/012-future.md .team/backlog/001-held.md .team/backlog/002-rounds.md .team/backlog/003-switch.md .team/backlog/004-nooutcome.md .team/backlog/005-noest.md .team/backlog/006-open.md \
   .team/plans/001-held.md .team/plans/002-rounds.md .team/plans/003-switch.md .team/plans/004-nooutcome.md .team/plans/005-noest.md .team/plans/006-open.md \
   .team/reviews/001-held.response.md .team/reviews/002-rounds.response.md .team/reviews/003-switch.response.md \
   | jq -R '{path: .}' | jq -s '{tree: .}' | put "repos/o/e/git/trees/main?recursive=1"
@@ -234,7 +234,7 @@ epr() { # number title merged_ago opened_ago
 run o/e
 check "estimates: no flag, no plan reads" '! grep -q "plans/001-held" "$FIX/calls" && [ ! -e "$T/est.md" ]'
 : > "$FIX/calls"; PATH="$T/bin:$PATH" bash "$SKILL/bin/watch" --now "$NOW_ISO" --estimates "$T/est.md" o/e > "$T/out" 2> "$T/err"; echo $? > "$T/rc"
-erow() { grep -F "[$1](" "$T/est.md"; }
+erow() { sed '/^## Delivery/,$d' "$T/est.md" | grep -F "[$1]("; }
 check "estimates: written, exit 0"     '[ "$(cat "$T/rc")" = 0 ] && grep -q "^| Repo | Story | Size |" "$T/est.md"'
 check "estimates: held"                'erow 001-held | grep -q "| S | plain | codex | codex | 2/2 | 4 | yes |"'
 check "estimates: rounds over"         'erow 002-rounds | grep -q "| M | plain | codex | codex | 1/3 | 10 | no (rounds) |"'
@@ -253,13 +253,78 @@ check "estimates: footer median"       'grep -q "^| M | codex | no | 1 | 0 | 10 
 check "estimates: Parts column, plan lines and Outcome (v0.8.11)" 'erow 008-parts | grep -q "| 2/1 | 3 | yes | — | 2: 1 taken, 1 rebuilt — p2: header / name not in the plan |$"'
 check "estimates: footer counts parts stories apart" 'grep -q "^| S | codex | yes | 1 | 1 | 3 |" "$T/est.md"'
 
+# ---- delivery (story BC): start → merge, the Signal receipt and repairs, read from the stories themselves
+story() { put "repos/o/e/contents/.team/backlog/$1.md?ref=main" <<< "{\"content\":\"$(b64 "$2")\"}"; }
+drow() { sed -n '/^## Delivery/,$p' "$T/est.md" | grep -F "[$1]("; }
+dest() { : > "$FIX/calls"; PATH="$T/bin:$PATH" bash "$SKILL/bin/watch" --now "$NOW_ISO" --estimates "$T/est.md" o/e > "$T/out" 2> "$T/err"; echo $? > "$T/rc"; }
+check "delivery: a story with no Log has no start and, merged this week, no Signal yet" 'drow 003-switch | grep -q "| — | — | — |$"'
+check "delivery: merged over a week ago with no Signal line → missing" 'drow 001-held | grep -q "| — | missing | — |$"'
+check "delivery: a merged story without an Estimate is listed" 'drow 005-noest >/dev/null'
+check "delivery: an open story is not" '! drow 006-open'
+check "delivery: no dated Log, no Not merged line" '! grep -q "^Not merged:" "$T/est.md"'
+# NOW is 2026-11-10T12:00Z: 001 merged 10-21, 002 merged 11-08, 003 merged 11-07, 004, 005, 007 and 008 merged 11-09
+story 001-held $'---\nid: 001\nasked: "2026-10-01"\nfixes: 004\n---\n\n## Signal\nSignal: seen in prose is no receipt\n\n## Log\n- 2026-10-11 PO: created\n- 2026-10-12 Architect: planned\n- 2026-10-15 Signal: seen — measured before the merge\n- 2026-10-24 Signal: not yet — too early\n- 2026-10-25 Signal: seen — https://example.org/n\n'
+story 002-rounds $'---\r\nid: 002\r\nasked: 2026-02-31\r\n---\r\n\r\n## Log\r\n- 2026-10-20 PO: created\r\n- 2026-11-09 Signal: not yet — the Signal seen in story 001 says nothing here\r\n- 2026-11-10 Judge: asks whether the Signal seen in story 001 holds here\r\n'
+story 003-switch $'---\nid: 003\nasked: 2026-11-03\n---\n\n## Log\n- 2026-11-01 Signal: seen — written before the merge\n- 2026-11-09 Signal: seen? unclear, nobody looked\n- 2026-11-10 Coordinator: no Signal seen yet, the page is not live\n'
+story 004-nooutcome $'---\nid: 004\n---\n\n## Log\n2026-11-08 PO: created\n2026-11-10 merged as #4. Signal not seen: the error came back, the Signal seen last week is gone\n'
+story 005-noest $'---\nid: 005\nasked: 2026-11-10\n---\n\n## Log\nSignal: seen, but not a dated Log line\n- 2026-11-12 PO: created after the merge\n'
+story 007-norounds $'---\nid: 007\nfixes: "003", 12\n---\n\n## Log\n  * 2026-11-10 PO: created, local date the day after a merge at noon UTC\n'
+story 006-open $'---\nid: 006\nasked: 2026-10-05\n---\nfixes: 002 in prose is no front matter\n\n## Log\n- 2026-10-01 PO: created\n'
+story 008-parts $'---\nid: 008\nasked: 2026-11-02\nfixes: [003, #001]\n---\n\n## Log\n* 2026-11-08 PO: created\n'
+story 010-waits $'---\nid: 010\nasked: 2026-09-01\n---\n\n## Log\n- 2026-10-20 PO: created\n'
+story 011-gone $'---\nid: 011\nsuperseded-by: "#41"\n---\n\n## Log\n- 2026-08-01 PO: created\n'
+story 012-future $'---\nid: 012\n---\n\n## Log\n- 2026-11-20 PO: created\n'
+dest
+check "delivery: days from asked: to the merge, no star"       'drow 001-held | grep -q "| 20 | seen (4 d) | 008 |$"'
+check "delivery: the last Signal line after the merge wins, prose and a line dated before the merge are none" 'drow 001-held | grep -q "seen (4 d)" && ! drow 001-held | grep -q "not yet"'
+check "delivery: no asked:, the first Log line and a star (CRLF file)" 'drow 002-rounds | grep -q "| 19\* | not yet (1 d) | — |$"'
+check "delivery: fixes: in prose repairs nothing"             'drow 002-rounds | grep -q "| — |$"'
+check "delivery: a Signal line before the merge, with a question mark or inside a sentence (no Signal seen yet) is no receipt" 'drow 003-switch | grep -q "| 6\* | — | 007, 008 |$"'
+check "delivery: the first Signal phrase on the line decides, a second mention later does not (not seen stays not seen)"   'drow 004-nooutcome | grep -q "not seen (1 d)" && drow 002-rounds | grep -q "not yet (1 d)"'
+check "delivery: a Log line without a bullet, Signal said after other words" 'drow 004-nooutcome | grep -q "| 1\* | not seen (1 d) | — |$"'
+check "delivery: fixes: read only from stories written later" 'drow 004-nooutcome | grep -q "| — |$"'
+check "delivery: a start more than a day after the merge is no number" 'drow 005-noest | grep -q "| — | — | — |$"'
+check "delivery: a local date the day after the merge is day 0 (an indented star bullet)" 'drow 007-norounds | grep -q "| 0\* | — | — |$"'
+check "delivery: fixes: in quotes, brackets and with #"       'drow 003-switch | grep -q "007, 008" && drow 001-held | grep -q "| 008 |$"'
+check "delivery: a fixes: value that is no story id is said, not dropped" 'grep -q "^\`fixes:\` values not read (three digits per story, comma between): e 007-norounds \`12\`\.$" "$T/est.md"'
+check "delivery: a star bullet and asked: without quotes"     'drow 008-parts | grep -q "| 7 | — | — |$"'
+check "delivery: an asked: that is no calendar day (02-31) is not used: the first Log line and a star" 'drow 002-rounds | grep -q "| 19\\* |"'
+check "delivery: an asked: later than the first Log line is not used: the first Log line and a star" 'drow 003-switch | grep -q "| 6\\* |"'
+check "delivery: an asked: after the merge is no day 0" 'drow 005-noest | grep -q "| — | — | — |$"'
+check "delivery: every asked: not used is said under the table, a good one is not" 'grep -q "^\`asked:\` values not used (no calendar day, or later than the story.s first Log line or its merge; the first Log line counts instead): e 002-rounds \`2026-02-31\`; e 003-switch \`2026-11-03\`; e 005-noest \`2026-11-10\`; e 006-open \`2026-10-05\`\.$" "$T/est.md"'
+check "delivery: footer counts, the two medians apart"  'grep -q "^Merged: 7. Signal seen: 1, not seen: 1, not yet: 1, no line after a week: 0, merged this week: 4. Repaired after merge: 2. Median days asked → merge: 13.5 (2 with \`asked:\`); from the first Log line: 3.5 (4 without).$" "$T/est.md"'
+check "delivery: what is not merged is counted with its age, oldest first; superseded and future ones are not" 'grep -q "^Not merged, with a start date: 2, median age 55 days. The oldest: e 010-waits (70 d); e 006-open (40 d)\. " "$T/est.md"'
+check "delivery: the Estimates table is untouched" 'erow 001-held | grep -q "| S | plain | codex | codex | 2/2 | 4 | yes |" && ! erow 005-noest'
+# the window: a story merged 40 days ago is outside 28 and inside 60
+sed -i.bak 's#\.team/backlog/006-open\.md#.team/backlog/006-open.md"},{"path":".team/backlog/009-old.md#' "$FIX/$(printf '%s' "repos/o/e/git/trees/main?recursive=1" | tr -c 'A-Za-z0-9' '_')"
+sed -i.bak "s#^\\[#[$(epr 9 "009: old" $((40*D)) $((41*D)))#" "$FIX/$(printf '%s' "repos/o/e/pulls?state=all&per_page=100" | tr -c 'A-Za-z0-9' '_')"
+check "delivery: the window fixture is in place" 'grep -q "009-old" "$FIX/$(printf "%s" "repos/o/e/git/trees/main?recursive=1" | tr -c "A-Za-z0-9" "_")" && grep -q "009: old" "$FIX/$(printf "%s" "repos/o/e/pulls?state=all&per_page=100" | tr -c "A-Za-z0-9" "_")"'
+dest
+check "delivery: outside the window absent" '! drow 009-old && drow 001-held >/dev/null'
+: > "$FIX/calls"; WATCH_DELIVERY_DAYS=60 PATH="$T/bin:$PATH" bash "$SKILL/bin/watch" --now "$NOW_ISO" --estimates "$T/est.md" o/e > "$T/out" 2> "$T/err"
+check "delivery: WATCH_DELIVERY_DAYS widens it" 'drow 009-old | grep -q "| — | missing | — |$"'
+check "delivery: a story is read once per run" '[ "$(grep -c "backlog/008-parts.md" "$FIX/calls")" -le 2 ]'
+: > "$FIX/calls"; WATCH_DELIVERY_DAYS=4w PATH="$T/bin:$PATH" bash "$SKILL/bin/watch" --now "$NOW_ISO" --board "$T/board.md" --estimates "$T/est.md" o/e > "$T/out" 2> "$T/err"
+check "delivery: a WATCH_DELIVERY_DAYS that is no number is said, 28 is used and the board is written" 'grep -q "WATCH_DELIVERY_DAYS takes whole days, using 28" "$T/err" && ! drow 009-old && drow 001-held >/dev/null && grep -q "^# Board" "$T/board.md"'
+
+# ---- the board counts what has been idle for more than a week with no decision (story BC)
+put repos/o/i <<< '{"default_branch":"main"}'
+ipr() { printf '{"number":%s,"title":"%s","state":"open","draft":false,"merged_at":null,"updated_at":"%s","head":{"ref":"x%s","sha":"i%s"},"html_url":"https://github.com/o/i/pull/%s"}' "$1" "$2" "$(t "$3")" "$1" "$1" "$1"; }
+put "repos/o/i/pulls?state=all&per_page=100" <<< "[$(ipr 1 "old and undecided" $((9*D))),$(ipr 2 "older and undecided" $((37*D))),$(ipr 3 "idle since yesterday" $((30*H))),$(ipr 4 "old but parked" $((20*D)))]"
+printf '[{"created_at":"%s","user":{"login":"o"},"body":"Parked until 2026-12-01: waits for the runner"}]' "$(t $((20*H)))" | put "repos/o/i/issues/4/comments?per_page=100"
+run o/i
+check "idle: three idle PRs are stalls, the parked one is not" '[ "$(grep -c "pr-idle" "$T/out")" = 3 ]'
+check "idle: the board counts the two older than a week, oldest first" 'grep -q "^\*\*Idle more than 7 days, no card, no park line:\*\* 2, the oldest since 2026-10-04\.$" "$T/board.md"'
+run o/q
+check "idle: a quiet repo has no such line" '! grep -q "Idle more than 7 days" "$T/board.md"'
+
 # ---- codex-quota (v0.8.6): Codex's latest reply says its usage limit is reached (wording from agent-team #24, #25)
 put repos/o/k <<< '{"default_branch":"main"}'
 # PR 2 has been quiet for 30 h and waits only on the quota; PR 3 is quiet too, its quota wait over (#27 r3 M1)
 printf '[{"number":2,"title":"002: quota","state":"open","draft":true,"merged_at":null,"updated_at":"%s","head":{"ref":"feat/002-quota","sha":"k2"},"html_url":"https://github.com/o/k/pull/2"},{"number":3,"title":"003: idle","state":"open","draft":true,"merged_at":null,"updated_at":"%s","head":{"ref":"feat/003-idle","sha":"k3"},"html_url":"https://github.com/o/k/pull/3"}]' "$(t $((30*H)))" "$(t $((30*H)))" | put "repos/o/k/pulls?state=all&per_page=100"
 QUOTA='You have reached your Codex usage limits for code reviews. You can see your limits in the [Codex usage dashboard](https://chatgpt.com/codex/cloud/settings/usage).'
 put "repos/o/k/issues?state=all&per_page=100&since=$(t $((7*D)))" <<< "[$(iss 1 ',"pull_request":{}')$(iss 2 ',"pull_request":{}')$(iss 3 ',"pull_request":{}')$(iss 4 ',"pull_request":{}')$(iss 5 '')$(iss 6 ',"pull_request":{}')$(iss 7 ',"pull_request":{}')$(iss 8 ',"pull_request":{}')$(iss 9 ',"pull_request":{}' | sed 's/,$//')]"
-sed -i 's#github.com/o/r/issues#github.com/o/k/issues#g' "$FIX/$(printf '%s' "repos/o/k/issues?state=all&per_page=100&since=$(t $((7*D)))" | tr -c 'A-Za-z0-9' '_')"
+sed -i.bak 's#github.com/o/r/issues#github.com/o/k/issues#g' "$FIX/$(printf '%s' "repos/o/k/issues?state=all&per_page=100&since=$(t $((7*D)))" | tr -c 'A-Za-z0-9' '_')"
 # 1: asked 3 h ago, the only answer is a usage-limit reply (and the summary) → codex-quota, not codex-retry
 jq -n --arg bot "$BOT" --arg q "$QUOTA" --arg t1 "$(t $((3*H)))" --arg t2 "$(t $((3*H-10)))" '[{id:11,user:{login:"conwad-lab"},created_at:$t1,body:"@codex review"},
   {id:12,user:{login:$bot},created_at:$t2,body:"<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {\"status\":\"failed\"} -->"},

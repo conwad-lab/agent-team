@@ -56,6 +56,24 @@
 # codex-rounds). Model = the plan's `model:` → the Outcome's `model:` (CLOUD.md [T2]). A missing response
 # file, Outcome or model shows `—`, never blind. Parts = the plan's `## Parts` lines (team/PARTS.md), then the Outcome's
 # `parts:` line; `-` for a plan without the section. The footer counts stories with and without parts separately.
+# Below it, `## Delivery`: one row per story whose PR merged in the last WATCH_DELIVERY_DAYS (default 28; a value
+# that is no whole number is said on stderr and 28 is used), plan or not. Stories are the team repo's
+# `.team/backlog/NNN-*.md`: a repo that keeps its stories elsewhere (agent-team's own `backlog/`) has no rows.
+# Days = from the front matter's `asked: YYYY-MM-DD` (the day the row was asked for) to the merge; without it, from the
+# first dated line under `## Log` and marked `*`, which is the day the story was written and flatters. Signal = the last
+# dated Log line, on the merge day or later, that says `Signal: seen`, `Signal: not seen` or `Signal: not yet` (the colon
+# may be left out, the line may say more before it; CLOUD.md [F8]) with the days from merge; `missing` when there is none
+# a week after the merge. Repaired by = later stories whose front matter says `fixes: NNN` (templates/story.md); a value
+# that is not three digits is listed under the table, not dropped. A Log line counts with or without its bullet.
+# These are the numbers that say whether work reached use: hours from PR to merge do not.
+#
+# Under the table, `Not merged`: every story on the default branch with a start date and no merged PR (superseded ones
+# left out), counted, with the median age and the five oldest. Merged stories alone flatter the number. It inherits the
+# board's matching: a delivered story whose PR title does not start `NNN:` stands there until it says `superseded-by:`.
+# Work built outside the default branch (patches, stacks) is in neither list: the Coordinator counts it by hand ([F4]).
+#
+# The board's line `Idle more than 7 days` counts pr-idle and branch-idle stalls that old: nobody has closed them,
+# parked them with a date or put a card on them.
 
 set -uo pipefail
 BOARD=""; ESTIMATES=""; NOW_ISO=""; QUEUED_AFTER=30; POLLER_AFTER=20
@@ -75,6 +93,8 @@ done
 [ $# -gt 0 ] || { echo "usage: bin/watch [--board FILE] [--estimates FILE] [--now ISO] [--queued-after MIN] [--poller-after MIN] owner/repo..." >&2; exit 2; }
 [[ "$POLLER_AFTER" =~ ^[0-9]+$ ]] || { echo "watch: --poller-after takes whole minutes" >&2; exit 2; }
 command -v jq >/dev/null || { echo "watch: jq missing" >&2; exit 2; }
+DELIVERY_DAYS="${WATCH_DELIVERY_DAYS:-28}"
+[[ "$DELIVERY_DAYS" =~ ^[0-9]+$ ]] || { echo "watch: WATCH_DELIVERY_DAYS takes whole days, using 28" >&2; DELIVERY_DAYS=28; }
 
 if [ -n "$NOW_ISO" ]; then NOW="$(jq -rn --arg t "$NOW_ISO" '$t|fromdateiso8601')" || exit 2
 else NOW="$(date -u +%s)"; fi
@@ -84,8 +104,8 @@ iso() { jq -rn --argjson s "$1" '$s|todateiso8601'; }
 age() { local s=$(( NOW - $1 )); if [ "$s" -lt 7200 ]; then echo "$(( s / 60 )) min"; elif [ "$s" -lt 172800 ]; then echo "$(( s / 3600 )) h"; else echo "$(( s / 86400 )) d"; fi; }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-STALLS="$TMP/stalls"; ROWS="$TMP/rows"; BLIND="$TMP/blind"; EST="$TMP/est"; PARKED="$TMP/parked"
-: > "$STALLS"; : > "$ROWS"; : > "$BLIND"; : > "$EST"; : > "$PARKED"
+STALLS="$TMP/stalls"; ROWS="$TMP/rows"; BLIND="$TMP/blind"; EST="$TMP/est"; PARKED="$TMP/parked"; DEL="$TMP/del"; OPENR="$TMP/openr"; FIXBAD="$TMP/fixbad"; ASKBAD="$TMP/askbad"
+: > "$STALLS"; : > "$ROWS"; : > "$BLIND"; : > "$EST"; : > "$PARKED"; : > "$DEL"; : > "$OPENR"; : > "$FIXBAD"; : > "$ASKBAD"
 stall() { printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$STALLS"; }
 
 # api PATH... : gh api with one retry. Returns 0 with output, 1 after two failures or a 404
@@ -476,13 +496,13 @@ watch_repo() {
       else state=planned; owner=Coordinator; fi
     fi
     # superseded stories are left out whatever PR or branch they still have
-    [ -n "$story" ] && [ -n "$(content "$story" "$def" | field superseded-by)" ] && continue
+    [ -n "$story" ] && [ -n "$(stext "$story" "$def" | field superseded-by)" ] && continue
     local ord
     case "$state" in escalated) ord=0 ;; approved) ord=1 ;; judging) ord=2 ;; changes-requested) ord=3 ;; building) ord=4 ;;
       planned) ord=5 ;; needs-split) ord=6 ;; ready) ord=7 ;; done) ord=8 ;; *) ord=9 ;; esac
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$R" "$ord" "${last:-0}" "$base" "$state" "$owner" "$link" >> "$ROWS"
   done < "$TMP/ids"
-  [ -n "$ESTIMATES" ] && estimate_rows "$def"
+  [ -n "$ESTIMATES" ] && { estimate_rows "$def"; delivery_rows "$def"; }
   return 0
 }
 
@@ -527,6 +547,105 @@ estimate_rows() {
   done < "$TMP/ids"
 }
 
+# stext PATH REF: a story's text, read once per run, CRs taken off
+stext() {
+  local f="$TMP/st.$(printf '%s' "$R/$1" | tr -c 'A-Za-z0-9' '_')"
+  [ -f "$f" ] || content "$1" "$2" | tr -d '\r' > "$f"
+  cat "$f"
+}
+# day0: the epoch of a day's start; nothing for a date that is no calendar day (jq would roll 2026-02-31 over to 03-03)
+day0() { jq -rn --arg d "$1" '($d + "T00:00:00Z") | fromdateiso8601 | select(todateiso8601[0:10] == $d)' 2>/dev/null; }
+# fm: the front matter alone, so a key in prose is never read as one
+fm() { awk 'NR == 1 && $0 == "---" {on = 1; next} on && $0 == "---" {exit} on'; }
+# logl: the Log section, one entry per line, the bullet (`- ` or `* `) taken off: a line without one counts too
+logl() { section Log | sed -E 's/^[[:space:]]*[-*][[:space:]]+//'; }
+DATE_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+# SIG_RE: the phrase where it opens the Log entry or follows `.`, `:` or `;`. Bash matches leftmost, so the first such
+# place decides: "no Signal seen yet" and a second mention later on the line say nothing
+SIG_RE='[.:;] +Signal:? (not seen|not yet|seen)([^?[:alnum:]]|$)'
+# start_of <repo story> [merge epoch] (story text on stdin): "<epoch> a" from the front matter's `asked:`, else
+# "<epoch> l" from the first dated Log line. `asked:` is the day the row was put, so it is never later than the
+# story's first Log line nor than the merge: one that is, or that is no calendar day, is not used and is said
+# under the table
+start_of() {
+  local text a d="" l ld=""
+  text="$(cat)"
+  l="$(printf '%s\n' "$text" | logl | sed -n 's/^\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\).*/\1/p' | head -1)"
+  [ -z "$l" ] || ld="$(day0 "$l")"
+  a="$(printf '%s\n' "$text" | fm | field asked | tr -d "\"' " | cut -c1-10)"
+  if [ -n "$a" ]; then
+    if [[ "$a" =~ $DATE_RE ]]; then d="$(day0 "$a")"; fi
+    if [ -n "$d" ] && { [ -z "$ld" ] || [ "$d" -le "$ld" ]; } && { [ -z "${2:-}" ] || [ "$d" -le "$2" ]; }; then
+      echo "$d a"; return 0
+    fi
+    printf '%s `%s`\n' "$1" "$a" >> "$ASKBAD"
+  fi
+  [ -z "$ld" ] || echo "$ld l"
+  return 0
+}
+delivery_rows() {
+  local def="$1" id base story mpr text s0 src sig sd sw days sigcol fixed first win m mday line tok
+  local num title pstate draft merged upd ref sha url opened
+  win=$(( DELIVERY_DAYS * DAY ))
+  : > "$TMP/delivered"; : > "$TMP/fixes"
+  while IFS=$'\t' read -r id base story; do
+    [ -n "$story" ] || continue
+    mpr="$(awk -F'\t' -v id="$id" '(index($2, id ":") == 1 || index($7, "feat/" id "-") == 1) && $5 != "-"' "$TMP/prs" | head -1)"
+    [ -n "$mpr" ] || continue
+    IFS=$'\t' read -r num title pstate draft merged upd ref sha url opened <<< "$mpr"
+    m="$(jq -rn --arg t "$merged" '$t|fromdateiso8601')"
+    [ $(( NOW - m )) -le "$win" ] || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$base" "$story" "$m" "$url" >> "$TMP/delivered"
+  done < "$TMP/ids"
+  # not merged: the age of what waits is lead time too
+  while IFS=$'\t' read -r id base story; do
+    [ -n "$story" ] || continue
+    awk -F'\t' -v id="$id" '(index($2, id ":") == 1 || index($7, "feat/" id "-") == 1) && $5 != "-" {f = 1} END {exit !f}' "$TMP/prs" && continue
+    text="$(stext "$story" "$def")"
+    [ -z "$(printf '%s\n' "$text" | field superseded-by)" ] || continue
+    read -r s0 src <<< "$(printf '%s\n' "$text" | start_of "${R#*/} $base")"
+    [ -n "$s0" ] && [ "$NOW" -ge "$s0" ] && printf '%s\t%s\t%s\n' "$R" "$base" "$(( (NOW - s0) / DAY ))" >> "$OPENR"
+  done < "$TMP/ids"
+  [ -s "$TMP/delivered" ] || return 0
+  # a repair is written after what it repairs: only stories with a higher id are read for `fixes:`
+  first="$(cut -f1 "$TMP/delivered" | sort | head -1)"
+  while IFS=$'\t' read -r id base story; do
+    [ -n "$story" ] && [[ "$id" > "$first" ]] || continue
+    stext "$story" "$def" | fm | field fixes | tr -d "\"'[]#" | tr ', ' '\n\n' | while IFS= read -r tok; do
+      [ -n "$tok" ] || continue
+      if [[ "$tok" =~ ^[0-9]{3}$ ]]; then printf '%s\t%s\n' "$tok" "$id" >> "$TMP/fixes"
+      else printf '%s %s `%s`\n' "${R#*/}" "$base" "$tok" >> "$FIXBAD"; fi
+    done
+  done < "$TMP/ids"
+  while IFS=$'\t' read -r id base story m url; do
+    text="$(stext "$story" "$def")"
+    read -r s0 src <<< "$(printf '%s\n' "$text" | start_of "${R#*/} $base" "$m")"
+    # a Log date is local time and may be the day after a merge late in the UTC day: that is day 0, a later start is no number
+    days="—"
+    if [ -n "$s0" ] && [ $(( s0 - m )) -lt "$DAY" ]; then
+      days=$(( (m - s0) / DAY )); [ "$days" -ge 0 ] || days=0
+      [ "$src" = a ] || days="$days*"
+    fi
+    # the receipt: the last dated Log line that says Signal seen, not seen or not yet, dated on the merge day or later;
+    # a date that is no calendar day dates nothing
+    mday=$(( m - m % DAY )); sigcol=""
+    while IFS= read -r line; do
+      sd="$(day0 "${line:0:10}")"
+      [[ "$sd" =~ ^[0-9]+$ ]] && [ "$sd" -ge "$mday" ] || continue
+      # the first place where the phrase opens the entry or follows `.`, `:` or `;`: "no Signal seen yet" and a
+      # second mention later on the line say nothing
+      [[ ":${line:10}" =~ $SIG_RE ]] || continue
+      sw="${BASH_REMATCH[1]}"
+      sigcol="$sw ($(( (sd - mday) / DAY )) d)"
+    done <<< "$(printf '%s\n' "$text" | logl | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}[^0-9].*Signal' || true)"
+    if [ -z "$sigcol" ]; then
+      if [ $(( NOW - m )) -gt $(( 7 * DAY )) ]; then sigcol=missing; else sigcol="—"; fi
+    fi
+    fixed="$(awk -F'\t' -v id="$id" '$1 == id {print $2}' "$TMP/fixes" | sort -u | paste -sd ',' - | sed 's/,/, /g')"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$R" "$base" "$url" "$days" "$sigcol" "${fixed:-—}" >> "$DEL"
+  done < "$TMP/delivered"
+}
+
 for repo in "$@"; do watch_repo "$repo"; done
 
 if [ -n "$BOARD" ]; then
@@ -535,6 +654,10 @@ if [ -n "$BOARD" ]; then
     echo
     echo "Generated by \`bin/watch\` from GitHub; do not edit. States: see the script's header."
     if [ -s "$BLIND" ]; then echo; echo "**Blind:** $(cut -f1,2 "$BLIND" | tr '\t' ' ' | paste -sd ';' - | sed 's/;/; /g')"; fi
+    old="$(awk -F'\t' -v c="$(iso $(( NOW - 7 * DAY )))" '($2 == "pr-idle" || $2 == "branch-idle") && $4 < c {print $4}' "$STALLS" | sort)"
+    if [ -n "$old" ]; then
+      echo; echo "**Idle more than 7 days, no card, no park line:** $(printf '%s\n' "$old" | wc -l | tr -d ' '), the oldest since $(printf '%s\n' "$old" | head -1 | cut -c1-10)."
+    fi
     echo
     echo "| Repo | Story | State | Whose turn | Last event | PR |"
     echo "|---|---|---|---|---|---|"
@@ -575,6 +698,38 @@ if [ -n "$ESTIMATES" ]; then
       $1 != s || $2 != b || $3 != p { flush(); s = $1; b = $2; p = $3; n = 0; h = 0 }
       { v[++n] = $4; h += $5 }
       END { flush() }'
+    echo
+    echo "## Delivery"
+    echo
+    echo "Stories merged in the last $DELIVERY_DAYS days. Days are counted from the story's \`asked:\` date, the day the row was asked for; a number with \`*\` is counted from the story's first Log line, because it has no \`asked:\`. Signal is the last Log line after the merge that says \`Signal: seen\`, \`not seen\` or \`not yet\`. Repaired by: the stories whose front matter says \`fixes:\` it."
+    echo
+    echo "| Repo | Story | Days asked → merge | Signal | Repaired by |"
+    echo "|---|---|---|---|---|"
+    sort -t$'\t' -k1,1 -k2,2 "$DEL" | while IFS=$'\t' read -r repo base url days sigcol fixed; do
+      printf '| %s | [%s](%s) | %s | %s | %s |\n' "${repo#*/}" "$base" "$url" "$days" "$sigcol" "$fixed"
+    done
+    echo
+    awk -F'\t' '
+      function med(v, k,    i, j, t) {
+        if (!k) return "—"
+        for (i = 1; i <= k; i++) for (j = i + 1; j <= k; j++) if (v[j] < v[i]) { t = v[i]; v[i] = v[j]; v[j] = t }
+        return k % 2 ? v[(k + 1) / 2] : (v[k / 2] + v[k / 2 + 1]) / 2
+      }
+      { n++; if ($5 ~ /^seen/) seen++; else if ($5 ~ /^not seen/) notseen++; else if ($5 ~ /^not yet/) notyet++; else if ($5 == "missing") missing++; else fresh++
+        if ($6 != "—") rep++
+        if ($4 ~ /^[0-9]+$/) a[++ka] = $4 + 0; else if ($4 ~ /^[0-9]+\*$/) l[++kl] = $4 + 0 }
+      END {
+        printf "Merged: %d. Signal seen: %d, not seen: %d, not yet: %d, no line after a week: %d, merged this week: %d. Repaired after merge: %d. Median days asked → merge: %s (%d with `asked:`); from the first Log line: %s (%d without).\n", n, seen, notseen, notyet, missing, fresh, rep, med(a, ka), ka, med(l, kl), kl
+      }' "$DEL"
+    if [ -s "$FIXBAD" ]; then echo; echo "\`fixes:\` values not read (three digits per story, comma between): $(paste -sd ';' "$FIXBAD" | sed 's/;/; /g')."; fi
+    if [ -s "$ASKBAD" ]; then echo; echo "\`asked:\` values not used (no calendar day, or later than the story's first Log line or its merge; the first Log line counts instead): $(sort "$ASKBAD" | paste -sd ';' - | sed 's/;/; /g')."; fi
+    if [ -s "$OPENR" ]; then
+      echo
+      sort -t$'\t' -k3,3nr "$OPENR" | awk -F'\t' '
+        { n++; d[n] = $3 + 0; if (n <= 5) { sub(/^.*\//, "", $1); top = top (n > 1 ? "; " : "") $1 " " $2 " (" $3 " d)" } }
+        END { med = (n % 2 ? d[(n + 1) / 2] : (d[n / 2] + d[n / 2 + 1]) / 2)
+              printf "Not merged, with a start date: %d, median age %s days. The oldest: %s. A delivered story the board cannot match to its PR stands here until it says `superseded-by:`.\n", n, med, top }'
+    fi
   } > "$TMP/est.md" && cp "$TMP/est.md" "$ESTIMATES" || { echo "watch: cannot write the estimates to $ESTIMATES" >&2; cat "$STALLS"; exit 2; }
 fi
 

@@ -24,6 +24,7 @@ on demand:
 - team/ROUTINE-ORDERS.md — when planning a story for Codex
 - team/CLOUD.md § Data changes — when the story holds a data change
 - team/templates/codex.md — when posting an order or a review request
+- team/templates/story.md — when writing a story or its Log line after a merge
 - team/CLOUD.md § Runner and minutes — when the repo has `runner: mini`
 - team/CLOUD.md § Builder — when running a plan attack, handling a CLI order or checking readiness for the Judge
 - team/CLOUD.md § Judge — when handling a board PR, a merge exception, a merge on agreement or an escalation
