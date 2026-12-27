@@ -1,12 +1,12 @@
 ---
 id: rulebook-BB
-title: "Rulebook story. v0.8.42: the host starts the Gemini review itself when Codex's quota is spent"
+title: "Rulebook story. v0.8.44: the host starts the Gemini review itself when Codex's quota is spent"
 repo: conwad-lab/agent-team (main)
 ---
 
 Rulebook story.
 
-Lives in `backlog/` of agent-team (the repo has no `.team/`). Patch version v0.8.42, base main af78b7f (AF1, v0.8.41). Conny asked on 2026-12-24 whether agy can review instead of Codex and chose "Låt agy bli reservgranskare på riktigt".
+Lives in `backlog/` of agent-team (the repo has no `.team/`). Patch version v0.8.44, base main ed949a0 (AF1b, v0.8.43). Conny asked on 2026-12-24 whether agy can review instead of Codex and chose "Låt agy bli reservgranskare på riktigt".
 
 ## What already exists
 "Story G" in `team/MODELS.md` was built as story AW (#90, v0.8.36, [J12]): `bin/model-review` reviews a PR with Gemini on the host, `agent-team-model-review.yml` posts the receipt, and the merge workflow's job `auto` counts a clean one as Codex's. This story does not rebuild any of that. Two things are missing:
@@ -59,3 +59,4 @@ The next time Codex's quota is spent, a PR in a listed repo gets a `gemini-revie
 
 ## Log
 - 2026-12-25: story and plan written by the thread "Gör agy till reservgranskare".
+- 2026-12-27: main taken in after #100 (v0.8.43); version v0.8.42 → v0.8.44, base and baseline moved to ed949a0. Nothing else changed.

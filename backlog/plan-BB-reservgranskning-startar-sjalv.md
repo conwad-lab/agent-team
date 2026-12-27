@@ -3,12 +3,12 @@ id: rulebook-BB
 verdict: plan
 ---
 
-# Plan BB (v0.8.42): the host starts the Gemini review itself
+# Plan BB (v0.8.44): the host starts the Gemini review itself
 
-Story: `backlog/story-BB-reservgranskning-startar-sjalv.md`. Branch `rulebook/v0.8.42-auto-model-review`, base main af78b7f. The Builder continues on this branch and its draft PR.
+Story: `backlog/story-BB-reservgranskning-startar-sjalv.md`. Branch `rulebook/v0.8.42-auto-model-review`, base main ed949a0 (v0.8.43; the branch keeps its first number). The Builder continues on this branch and its draft PR.
 
-## Baseline (af78b7f, Linux, 2026-12-25)
-All 18 `tests/*.test.sh` pass. `tests/codex-cli.test.sh` (304 cases) took 8.5 minutes in a cloud container; give it more than 500 seconds.
+## Baseline (ed949a0, Linux, 2026-12-25)
+All 18 `tests/*.test.sh` pass. `tests/codex-cli.test.sh` (306 cases) took 8.5 minutes in a cloud container; give it more than 500 seconds.
 
 ## Approach
 1. **`bin/model-review-poll`**, a script of its own. The build poller's tick blocks for a whole run and holds a build slot, so reviews must not live there. It sources the same config, reads the token from the same Keychain item and passes it to its children as `GH_TOKEN`; `bin/model-review` already starts agy with `env -i`, so agy never gets it. One lock (`WORK_DIR/.lock.review`, stale after 60 minutes).
