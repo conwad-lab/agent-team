@@ -16,7 +16,7 @@ Claude judges except under [W8]. Codex attacks. [T1] The plan's **Estimate** nam
 
 ## Flow
 
-1. **PO.** Next **Kö** row → coherent first story with `## Signal`; name remaining stories in Log. Group story, plan and ORDER tick in one board PR ([W2]). [F1]
+1. **PO.** Next **Kö** row → coherent first story with `## Signal`; name rest in Log. One board PR for story/plan/applicable ORDER update ([W2]); tick per PO rule. [F1]
 2. **Architect.** Read code, run **Baseline**, plan one deliverable. Too big for one PR → `verdict: needs-split`; split as PO. [F2]
 3. **Start the Builder** with only the repo, the story and plan paths, and "follow `team/READING.md` § cloud builder", except `builder: codex-cli`, where the Coordinator posts the plan's `## Work order` on the story's issue (`templates/codex.md`, label `codex-cli`), sets [Q1] reminders, logs it. [F3] At most **Stories in flight** per repo (Team settings: default 1, at most 2; `SETUP.md` step 9). Apply its conditions before starting a second story and when either merges. [F4]
 3a. **Plan attack** when the plan's Files touch **Adversarial paths** or **Human-merge paths**, or for a `Rulebook story.`: Codex attacks the plan first (§ Builder 0). The Coordinator answers each M and S under the plan's `## Plan attack` (`changed in plan` or `disputed — <reason>`) and says go. [F5]
