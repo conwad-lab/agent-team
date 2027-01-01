@@ -50,7 +50,7 @@ cd <workspace>
 ./team board       # the board, auto-refreshing
 ```
 
-`./team po` etc. start a single role by hand. Codex should run with high reasoning effort.
+`./team po` etc. start a single role by hand. Use approved launcher/provider effort settings and the project’s model map (`team/MODELS.md`).
 
 ## `status`
 
